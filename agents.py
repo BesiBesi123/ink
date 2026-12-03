@@ -202,30 +202,54 @@ def _slots(port):
         return 1
 
 
+_SLOT_LOCK = threading.Lock()
+_SLOTS_BUSY = set()          # spare server slots (1..n-1) held by running subagents
+_SHARED_SLOT = threading.Lock()  # one-slot servers: subagents borrow slot 0 one at a time (save/restore main KV)
+
+
 class LocalSlot:
-    """Context manager: a slot for a subagent that leaves the main conversation's KV cache intact."""
+    """Context manager: a slot for a subagent that leaves the main conversation's KV cache intact.
+    With spare server slots (llama-server -np N) each concurrent subagent gets its own; otherwise they take turns
+    on slot 0, saving and restoring the main conversation's KV around each one."""
     def __init__(self, port, main_kv_name, log=lambda m: None):
         self.port, self.kv, self.log = port, main_kv_name, log
-        self.slot, self.saved = 0, False
+        self.slot, self.saved, self.shared = 0, False, False
 
     def __enter__(self):
-        if _slots(self.port) >= 2:
-            self.slot = 1
-        else:
-            try:
-                st, _ = _post(self.port, "/slots/0?action=save", {"filename": self.kv}, timeout=300)
-                self.saved = st == 200
-            except Exception as e:
-                self.log(f"subagent: main KV save failed {e!r}")
+        n = _slots(self.port)
+        with _SLOT_LOCK:
+            free = [i for i in range(1, n) if i not in _SLOTS_BUSY]
+            if free:
+                self.slot = free[0]
+                _SLOTS_BUSY.add(self.slot)
+                return self
+        _SHARED_SLOT.acquire()
+        self.shared = True
+        try:
+            st, _ = _post(self.port, "/slots/0?action=save", {"filename": self.kv}, timeout=300)
+            self.saved = st == 200
+        except Exception as e:
+            self.log(f"subagent: main KV save failed {e!r}")
         return self
 
     def __exit__(self, *a):
-        if self.saved:
+        if self.shared:
             try:
-                _post(self.port, "/slots/0?action=restore", {"filename": self.kv}, timeout=300)
+                if self.saved:
+                    _post(self.port, "/slots/0?action=restore", {"filename": self.kv}, timeout=300)
             except Exception as e:
                 self.log(f"subagent: main KV restore failed {e!r}")
+            finally:
+                _SHARED_SLOT.release()
+        else:
+            with _SLOT_LOCK:
+                _SLOTS_BUSY.discard(self.slot)
         return False
+
+
+def spare_slots(port):
+    """How many subagents can run at the same time on this server (at least 1: they take turns)."""
+    return max(1, _slots(port) - 1)
 
 
 # ---------------------------------------------------------------- the subagent loop
@@ -234,9 +258,10 @@ class Subagent:
     MAX_STEPS = 30
     MAX_CTX_CHARS = 90000  # ~22k tokens: the subagent wraps up beyond this
 
-    def __init__(self, host, spec, router=None):
+    def __init__(self, host, spec, router=None, tools=None):
         self.host, self.spec = host, spec
         self.router = router
+        self.tools_state = tools  # this subagent's own read/dedup state (concurrent subagents never share one)
 
     def _tools(self):
         allowed = set(self.spec["tools"])
@@ -316,7 +341,7 @@ class Subagent:
                     if name not in self.spec["tools"]:
                         res = f"Error: tool {name} is not available to this agent."
                     else:
-                        res = self.host.sub_tool(tc, self.spec["name"])
+                        res = self.host.sub_tool(tc, self.spec["name"], self.tools_state)
                     messages.append({"role": "tool", "tool_call_id": tc.get("id") or name, "content": res[:12000]})
             return "(the subagent ran out of steps)"
         except Exception as e:

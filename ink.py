@@ -18,6 +18,7 @@ from checks import quick_check, run_checks, project_checks, ts_errors
 from repomap import repo_map
 from safety import outward, secret_scan
 from hooks import Hooks
+from agents import spare_slots
 try:  # semantic diagnostics after edits: broken imports/exports, undefined calls, Solidity events/modifiers
     from lsp_lite import diagnose as lsp_diagnose
 except Exception:
@@ -131,14 +132,20 @@ COMMON = ["--host", "127.0.0.1", "--jinja", "-np", "1", "--no-webui", "--load-mo
           "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "-ngl", "99", "--slot-save-path", str(SLOT_DIR)]
 PROFILES = {
     "smart": dict(
-        title="Inkling 2 Mini", port=18610, ctx=int(_cfg("smart_ctx", 32768)), exe=OFFICIAL_EXE, effort=str(_cfg("smart_effort", "medium")),
+        title="Inkling 2 Mini Prime", port=18610, ctx=int(_cfg("smart_ctx", 65536)), exe=OFFICIAL_EXE, effort=str(_cfg("smart_effort", "ultra")),
         # APEX-I MiniPlus V2.1 (IsValorum, 13.0 GB): looped-layer experts are 430 MiB/layer, so ALL of layers 6-17
         # (36 of 48 layer visits per token) fit on an 8 GB card. Measured 2026-11-26 (b12728, 32k, -ub 256):
         # 27.5 gen / 139-145 prefill tok/s vs IQ4_NL 19.3 / 76 (and 85 at -ub 256); coding eval 20/20 at effort low,
         # same as IQ4_NL. With all looped layers on the GPU op-offload no longer hits bug #32910, but it measured slower
         # (88 tok/s: copying the CPU-resident experts per batch costs more than CPU compute), so it stays off.
         # DSpark draft head: 13.7 tok/s (60% accepted, verification with CPU experts too expensive) -> off.
-        model=_cfg("smart_model", _first(MODELS_DIR / "Inkling-2-Mini-APEX-I-MiniPlus-V2.1.gguf",
+        # Inkling 2 Mini Prime (nokeep's fine-tune: thinks less, finishes multi-step work), Thinking Machines' released
+        # NVFP4 expert weights byte for byte (km6slf/Inkling-2-Mini-Prime-NVFP4-GGUF, 17.6 GB). Measured 2026-12-03 on
+        # ink's patched build, 64k ctx, experts of looped layers 6-9 on the GPU: 197 read / 15 write tok/s, 6.8 GB VRAM
+        # (official b12948: 93 / 15). All experts in RAM: 158 / 11.
+        model=_cfg("smart_model", _first(MODELS_DIR / "Inkling-2-Mini-Prime-NVFP4-Q8_0.gguf",
+                                          TUNE / "models" / "inkling2-mini-prime" / "Inkling-2-Mini-Prime-NVFP4-Q8_0.gguf",
+                                          MODELS_DIR / "Inkling-2-Mini-APEX-I-MiniPlus-V2.1.gguf",
                                           TUNE / "models" / "inkling2-mini-apex" / "Inkling-2-Mini-APEX-I-MiniPlus-V2.1.gguf",
                                           MODELS_DIR / "Inkling-2-Mini-IQ4_NL.gguf",
                                           TUNE / "models" / "inkling2-mini" / "Inkling-2-Mini-IQ4_NL.gguf")),
@@ -149,18 +156,23 @@ PROFILES = {
         # Tried and rejected: IQ3_XXS core (27 tok/s but failed eval problems), DSpark drafter (no gain: 19.0 vs 19.0).
         # --ctx-checkpoints 4: each SWA checkpoint is ~88MB of RAM (and disk in saved sessions); the default kept 26
         # in one short session (2.3GB). An append-only agent only ever rolls back to the last message or two.
-        args=["--alias", "inkling-local", "--ctx-checkpoints", "4", "-t", "8", "-tb", "16", "-b", "2048", *SMART_BATCH_ARGS,
+        # Checkpoints every >=512 tokens (default 8192): the SWA layers can only roll back to a checkpoint, so dropping
+        # old reasoning (KEEP_REASONING) re-read the whole conversation from its first reply every other step
+        # (trace 2026-12-03: cached 5585 of 8-10k again and again, ~30 s each). 16 x ~90 MB of RAM.
+        args=["--alias", "inkling-local", "--ctx-checkpoints", str(_cfg("smart_checkpoints", 16)),
+              "--checkpoint-min-step", str(_cfg("smart_checkpoint_step", 512)), "-t", "8", "-tb", "16", "-b", "2048", *SMART_BATCH_ARGS,
               # No n-gram speculation: +46% on a temp-0 copy benchmark, but in real agent runs at temp 1.0 only
               # 20% of drafts were accepted (they fire during reasoning, not just copying) -> 10.8 vs 12.8 tok/s.
-              "--temp", "1.0", "--top-p", "1.0", "--top-k", "0", "--min-p", "0"],
+              "--temp", str(_cfg("smart_temp", 0.6)), "--top-p", "1.0", "--top-k", "0", "--min-p", "0"],
         # Memory layouts, fastest first; ensure_server tries them until one loads without spilling VRAM and remembers
         # the winner (~/.ink/fit.json). KV is ~17 KB/token (only 4 of 24 layers are full-attention, x3 for the looped
         # ones): 0.57 GB at 32k fits next to experts 6-13; ~4.2 GB at 244k does not -> KV in RAM (-nkvo), which frees
         # VRAM for more experts but makes generation slow down as the context fills (CPU attention).
-        fits=[([], 32768, r"6-17"), ([], 32768, r"6-15"), ([], 32768, r"6-13"), ([], 32768, r"6-11"),
-              (["-nkvo"], None, r"6-17"), (["-nkvo"], None, r"6-14"), (["-nkvo"], None, r"6-13"), (["-nkvo"], None, r"6-11")]),
+        # Prime's NVFP4 expert layers are ~550 MB each (APEX MiniPlus: 430), so fewer fit: 6-9 next to 64k of KV.
+        fits=[([], 65536, r"6-10"), ([], 65536, r"6-9"), ([], 65536, r"6-8"), ([], 32768, r"6-11"), ([], 32768, r"6-9"),
+              (["-nkvo"], None, r"6-13"), (["-nkvo"], None, r"6-11"), (["-nkvo"], None, r"6-9")]),
     "fast": dict(
-        title="Ornith 35B MiniPlus", port=18600, ctx=int(_cfg("fast_ctx", 131072)), exe=HERMES_EXE, effort=str(_cfg("fast_effort", "high")),
+        title="Ornith 35B MiniPlus", port=18600, ctx=int(_cfg("fast_ctx", 131072)), exe=HERMES_EXE, effort=str(_cfg("fast_effort", "ultra")),
         model=_cfg("fast_model", _first(MODELS_DIR / "Ornith-1.5-35B-A3B.APEX-I-MiniPlus-V2.1.gguf",
                                          _HERMES / "models" / "Ornith-1.5-35B-A3B.APEX-I-MiniPlus-V2.1.gguf")),
         # measured on this box at 128k: ~1,186 tok/s prefill, ~36 tok/s gen (ncmoe33-ub4k), 16/20 on the coding eval
@@ -175,12 +187,18 @@ PROFILES = {
               (["-nkvo", "--n-cpu-moe", "33", "-b", "2048", "-ub", "2048"], None, None)]),
 }
 # 244k for Inkling needs the KV in RAM (-nkvo): measured 4-5 tok/s gen / 16-55 prefill vs ~20 / 73 at 32k on GPU.
-PROFILES["smart"]["ctx"] = int(_cfg("smart_ctx", 32768))
+PROFILES["smart"]["ctx"] = int(_cfg("smart_ctx", 65536))
 FIT_FILE = STATE / "fit.json"
 VRAM_SPARE_MB = int(_cfg("vram_spare_mb", 150))  # less free VRAM than this after loading = spilled to shared memory
 WRITE_IN_HOME = bool(_cfg("write_anywhere_in_home", True))
 HOME_PRIVATE = {"appdata", "ntuser.dat"}  # plus every dot-folder (.ssh, .aws, .claude, .ink config ...)
-EFFORTS = ["none", "minimal", "low", "medium", "high", "max"]
+EFFORTS = ["none", "minimal", "low", "medium", "high", "max", "ultra"]
+# Ultra Code (Claude Code's top effort, adapted to one local GPU): highest reasoning, plan first, independent work
+# fanned out to concurrent subagents, and the strictest finish (always verified against the goal, always reviewed,
+# more check->fix rounds). The default; /effort high (or lower) turns it off.
+ULTRA_CHECK_ROUNDS = int(_cfg("ultra_check_rounds", 5))
+ULTRA_REASONING = str(_cfg("ultra_reasoning", "high"))  # what the chat template gets for `ultra`
+SUB_TOOL_LOCK = threading.RLock()
 
 # ---------------------------------------------------------------- terminal styling
 def _c(code):
@@ -582,7 +600,7 @@ GUIDE_TRIGGERS = [
 ]
 REQUEST_TRIGGERS = [
     ("game-design.md", re.compile(r"\b(mechanic|game ?feel|juice|gameplay|level design|difficulty|progression|combo|"
-                                  r"controls?|fun|player experience|onboarding)", re.I)),
+                                  r"controls?|fun|player experience|onboarding)\b", re.I)),
     ("new-project.md", re.compile(r"(\bfrom scratch\b|\bnew\b(?:\s+[\w-]+){0,3}\s+(project|game|app|site|website|dapp)\b|"
                                   r"\b(build|create|make|start|scaffold|set ?up)\b(?:\s+[\w-]+){0,5}\s+"
                                   r"(project|game|app|site|website|dapp|platform|clone|mvp)\b)", re.I)),
@@ -595,9 +613,9 @@ REQUEST_TRIGGERS = [
     ("testing.md", re.compile(r"\b(tests?|testing|coverage|e2e|playwright|vitest|fuzz|flaky)\b", re.I)),
     ("delivery.md", re.compile(r"\b(deploy|deployment|readme|ci|release|ship|publish|render|vercel|production|docker)\b", re.I)),
     ("real-money-games.md", re.compile(r"\b(casino|blackjack|poker|roulette|slots?|dice|crash game|bet|betting|"
-                                       r"wager|cash ?mode|real.money|provably.fair|escrow|jackpot|lottery)", re.I)),
+                                       r"wager|cash ?mode|real.money|provably.fair|escrow|jackpot|lottery)\b", re.I)),
     ("game-economy.md", re.compile(r"\b(economy|tokenomics|emission|apr|apy|reward rate|sink|faucet|inflation|"
-                                   r"play.to.earn|p2e|staking reward)", re.I)),
+                                   r"play.to.earn|p2e|staking reward)\b", re.I)),
 ]
 SAFE_CMD = re.compile(r"^\s*(ls|pwd|cat|head|tail|wc|echo|which|type|file|stat|du|df|tree|rg|grep|find|"
                       r"git (status|diff|log|show|branch|remote|rev-parse|ls-files|blame)|"
@@ -1376,9 +1394,12 @@ class Agent:
         except Exception:
             return False
 
+    def ultra(self):
+        return self.effort == "ultra"
+
     def kwargs(self):
         if self.profile == "smart":
-            return {"reasoning_effort": self.effort}
+            return {"reasoning_effort": ULTRA_REASONING if self.ultra() else self.effort}
         return {"enable_thinking": self.effort != "none"}
 
     # -- prompt cache warm-up / persistence
@@ -1643,7 +1664,7 @@ class Agent:
         self.display_prompt = None
         if getattr(self, "_traced", None) is None:  # trace this session from its next message on
             self._traced = len(self.messages)
-        orient = (self.orientation() if not self.requests else "") + self.request_briefs(text)
+        orient = (self.orientation() if not self.requests else "") + self.request_briefs(text) + self.ultra_brief(text)
         self.messages.append({"role": "user", "content": text + (f"\n\n[UserPromptSubmit hook]\n{extra}" if extra else "")
                               + orient})
         self.requests.append(text)
@@ -1653,6 +1674,7 @@ class Agent:
         steps, nudged, verified, critiques = 0, False, False, 0
         self._auto_build = False
         check_rounds, checked_at, check_report = 0, -1, ""
+        rounds = max(CHECK_ROUNDS, ULTRA_CHECK_ROUNDS) if self.ultra() else CHECK_ROUNDS
         self.turn_changes, self.pin_step = 0, 0
         self.turn_files = set()
         self._reviewed = False
@@ -1739,7 +1761,7 @@ class Agent:
                 # run-based verification: the project's real checks for the dirs this turn changed. Failures go back
                 # to the model (max CHECK_ROUNDS times); re-run only if it edited something since the last run.
                 if (AUTO_CHECKS and self.turn_files and not self.plan_mode and not asking
-                        and check_rounds < CHECK_ROUNDS and checked_at != self.turn_changes):
+                        and check_rounds < rounds and checked_at != self.turn_changes):
                     check_rounds += 1
                     checked_at = self.turn_changes
                     rep, ok, n = self.project_check(changed=sorted(self.turn_files), label="Auto-check")
@@ -1748,7 +1770,7 @@ class Agent:
                         break
                     if n and not ok:
                         self.count_failures(rep)
-                        last = check_rounds >= CHECK_ROUNDS
+                        last = check_rounds >= rounds
                         self.messages.append({"role": "user", "content": "[harness] Automatic checks after your "
                                               "changes FAILED:\n" + rep + "\n\nFind the root cause and fix it. Don't "
                                               "weaken, skip or delete tests. If a failure is clearly unrelated to your "
@@ -1757,7 +1779,7 @@ class Agent:
                         continue
                     check_report = rep if n else ""
                 # plan -> execute -> check: before finishing a turn that changed files, check against the goal once
-                big = self.turn_changes >= 2 or len(self.plan) >= 3
+                big = self.turn_changes >= 2 or len(self.plan) >= 3 or self.ultra()
                 if VERIFY and big and self.turn_changes and not verified and not self.plan_mode and not asking:
                     verified = True
                     out(GRAY("  checking the work against the goal…"))
@@ -1804,7 +1826,13 @@ class Agent:
                 break
             stop_turn = False
             results = []
+            fanned = self.fan_out(msg["tool_calls"])
             for tc in msg["tool_calls"]:
+                if tc["id"] in fanned:
+                    result = fanned[tc["id"]]
+                    results.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+                    self.track(tc, result)
+                    continue
                 if stop_turn:
                     results.append({"role": "tool", "tool_call_id": tc["id"], "content": "Skipped."})
                     continue
@@ -1907,6 +1935,19 @@ class Agent:
             return ""
         return ("\n\n[harness] Project overview of " + str(self.cwd) + " (generated, so you can skip exploring; "
                 "read_file the parts you will change):\n" + res)
+
+    def ultra_brief(self, text):
+        """Ultra Code: how to work a real task (not for a quick question or a chat reply)."""
+        if not self.ultra() or self.plan_mode or len(text.split()) < 6 or text.startswith("[harness]"):
+            return ""
+        n = spare_slots(self.P["port"])
+        return ("\n\n[harness] Ultra Code is on - for a real task (skip this for a quick question): "
+                "1. Plan first with the plan tool: goal, key points, small steps that each say how they are verified. "
+                "2. Fan out: put independent work - exploring separate areas of the code, researching an API, "
+                "reviewing a risky part, writing tests for a finished piece - into several agent calls in ONE reply; "
+                f"ink runs them at the same time ({n} at once on this server) and you get back short reports, so your "
+                "own context stays small. Never fan out edits to the same files. "
+                "3. Build step by step, run each step, and do not finish until every key point is verified.")
 
     def typecheck_step(self):
         """TypeScript edits this step: run tsc right away (the bugs of a 300-line untested file surface at once,
@@ -2042,16 +2083,49 @@ class Agent:
     def all_tools(self):
         return TOOLS
 
-    def sub_tool(self, tc, who):
-        """Run a subagent's tool call with its own read/dedup state (the main context never saw those reads)."""
-        main = self.tools
-        if getattr(self, "_sub_tools", None) is None or self._sub_tools.cwd != main.cwd:
-            self._sub_tools = Tools(main.cwd)
-        self.tools = self._sub_tools
-        try:
-            res, _ = self.exec_tool(tc)
-        finally:
-            self.tools = main
+    def sub_tool(self, tc, who, tools=None):
+        """Run a subagent's tool call with its own read/dedup state (the main context never saw those reads).
+        Concurrent subagents think in parallel; their tool calls (milliseconds) take turns here."""
+        with SUB_TOOL_LOCK:
+            main = self.tools
+            if tools is None:
+                if getattr(self, "_sub_tools", None) is None or self._sub_tools.cwd != main.cwd:
+                    self._sub_tools = Tools(main.cwd)
+                tools = self._sub_tools
+            self.tools = tools
+            try:
+                res, _ = self.exec_tool(tc)
+            finally:
+                self.tools = main
+            return res
+
+    def fan_out(self, calls):
+        """Ultra Code: several agent calls in one reply run at the same time (as many as the server has spare
+        slots; the rest queue). Returns {tool_call_id: report} for the calls it ran."""
+        jobs = [tc for tc in calls if tc["function"]["name"] == "agent"]
+        if len(jobs) < 2 or self.stop.is_set():
+            return {}
+        width = min(len(jobs), spare_slots(self.P["port"]))
+        out(f"{ACCENT('●')} {BOLD('Fan-out')}({len(jobs)} agents, {width} at a time)")
+        res = {}
+        def one(tc):
+            try:
+                args = json.loads(tc["function"].get("arguments") or "{}")
+            except Exception:
+                return tc["id"], "Error: bad JSON arguments"
+            kind, task = str(args.get("kind") or "explore"), str(args.get("task") or "")
+            if self.plan_mode and kind == "test":
+                return tc["id"], "Error: plan mode: the test agent can change files; use explore or review"
+            try:
+                return tc["id"], self.run_subagent(kind, task)
+            except Exception as e:
+                return tc["id"], f"Error: {e}"
+        from concurrent.futures import ThreadPoolExecutor
+        t0 = time.time()
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            for tid, rep in pool.map(one, jobs):
+                res[tid] = rep
+        self.say(f"fan-out: {len(jobs)} agents done in {time.time() - t0:.0f}s")
         return res
 
     def run_subagent(self, kind, task, context=""):
@@ -2060,8 +2134,7 @@ class Agent:
         if not spec:
             raise ToolError(f"unknown agent kind {kind!r}")
         self.router = getattr(self, "router", None) or Router(log)
-        self._sub_tools = Tools(self.tools.cwd)
-        return Subagent(self, spec, self.router).run(task, context)
+        return Subagent(self, spec, self.router, Tools(self.tools.cwd)).run(task, context)
 
     def auto_review(self):
         """Independent review of this turn's diff by a fresh-context reviewer (dsh-style auto-review)."""
@@ -2069,7 +2142,7 @@ class Agent:
             return None
         diff = self.cp.diff_since(self.turn_cp)
         lines = sum(1 for l in diff.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---")))
-        if lines < REVIEW_MIN_LINES:
+        if lines < (1 if self.ultra() else REVIEW_MIN_LINES):
             return None
         out(f"{ACCENT('●')} {BOLD('Review')}({lines} changed lines)")
         task = ("Review this change.\nGoal: " + (self.goal or short(self.requests[-1] if self.requests else "", 600)) +
