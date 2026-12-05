@@ -1,6 +1,6 @@
 """ink - a local coding agent for the terminal, tuned for RTX 4060 8GB + Ryzen 7 5700X3D + 32GB.
 
-Brain: Inkling 2 Mini (smart, 20/20 on the coding eval) or Ornith 35B MiniPlus (fast), served by llama.cpp.
+Brain: Qwen4 35B-A3B (one mode, ~131k ctx, ~25 tok/s write), served by llama.cpp.
 Speed design for a ~44 tok/s prefill model:
   * lean system prompt + short tool schemas; tool output is capped
   * history is append-only and reasoning is sent back verbatim, so every turn reuses the server's KV cache
@@ -18,7 +18,6 @@ from checks import quick_check, run_checks, project_checks, ts_errors
 from repomap import repo_map
 from safety import outward, secret_scan
 from hooks import Hooks
-from agents import spare_slots
 try:  # semantic diagnostics after edits: broken imports/exports, undefined calls, Solidity events/modifiers
     from lsp_lite import diagnose as lsp_diagnose
 except Exception:
@@ -46,169 +45,48 @@ for _s in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
-APP_DIR = Path(__file__).resolve().parent
-TUNE = APP_DIR.parent
-STATE = Path.home() / ".ink"
-SLOT_DIR = STATE / "slots"
-SESS_DIR = STATE / "sessions"
-BACKUP_DIR = STATE / "backups"
-UNDO_DIR = STATE / "undo"
-LOG_FILE = STATE / "ink.log"
-CFG_FILE = STATE / "config.json"
-MEMORY_DIR = STATE / "memory"
-RECALL_DB = STATE / "recall.db"
-
-def _config():
-    try:
-        return json.loads(CFG_FILE.read_text("utf-8")) if CFG_FILE.exists() else {}
-    except Exception:
-        return {}
-
-CONFIG = _config()
-
-def _cfg(key, default):
-    """env INK_<KEY> or ~/.ink/config.json key or default - lets you retune paths/flags without editing code."""
-    return os.environ.get("INK_" + key.upper()) or CONFIG.get(key) or default
-
-def log(msg):
-    try:
-        STATE.mkdir(parents=True, exist_ok=True)
-        with open(LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
-    except Exception:
-        pass
-
-def _first(*paths):
-    """The first path that exists (installer layout first, older manual setups after), else the first one."""
-    for c in paths:
-        if c and Path(c).exists():
-            return str(c)
-    return str(paths[0])
-
-_EXE_NAME = "llama-server.exe" if os.name == "nt" else "llama-server"
-LLAMA_DIR = Path(_cfg("llama_dir", str(Path.home() / ".ink" / "bin" / "llama")))   # install.ps1 puts ink's build here
-MODELS_DIR = Path(_cfg("models_dir", str(Path.home() / ".ink" / "models")))
-_HERMES = Path.home() / "AppData" / "Local" / "hermes"
-# ink's own llama.cpp build (install.ps1 / github release) carries the #32910 fix: op offload of host experts works,
-# measured 2026-11-27 with Inkling MiniPlus: 334 read / 30.3 write tok/s (-ub 512) vs 189 / 30.3 without offload and
-# 139-145 / 27.5 on stock b12728. Stock builds keep the CPU-prefill workaround.
-_INK_BUILD = (LLAMA_DIR / "BUILD.txt").is_file() and "32910" in (LLAMA_DIR / "BUILD.txt").read_text("utf-8", "replace")
-LLAMA_EXE = _first(LLAMA_DIR / _EXE_NAME, TUNE / "llamacpp-b12728" / "bin" / _EXE_NAME)
-HERMES_EXE = _cfg("fast_exe", _first(LLAMA_DIR / _EXE_NAME, _HERMES / "tools" / "llamacpp-cuda-11671-win32-x64" / _EXE_NAME))
-OFFICIAL_EXE = _cfg("smart_exe", LLAMA_EXE)
-SMART_BATCH_ARGS = (["-ub", str(_cfg("smart_ubatch", 512))] if (_INK_BUILD and Path(OFFICIAL_EXE).parent == LLAMA_DIR)
-                    else ["-ub", str(_cfg("smart_ubatch", 256)), "--no-op-offload"])
-
-# context caps: prefill dominates latency here (~77 tok/s for Inkling), so every tool-result token costs ~13 ms
-READ_LINES = int(_cfg("read_lines", 150))
-READ_CHARS = int(_cfg("read_chars", 16000))
-GREP_MATCHES = int(_cfg("grep_matches", 40))
-GREP_PER_FILE = int(_cfg("grep_per_file", 20))
-GLOB_SHOW = int(_cfg("glob_show", 80))
-RUN_CHARS = int(_cfg("run_chars", 5000))
-MAX_TOKENS = int(_cfg("max_tokens", 16384))
-COMPACT_TOKENS = int(_cfg("compact_tokens", 1200))
-# pinned brief: goal + key points + the user's requests + plan, re-shown so they survive long work and compaction
-PIN_EVERY = int(_cfg("pin_every_steps", 8))         # re-show the brief after this many tool rounds...
-PIN_TOKENS = int(_cfg("pin_every_tokens", 6000))    # ...or after the context grew this much
-VERIFY = bool(_cfg("verify", True))                 # self-check against the goal before finishing a turn with edits
-DREAM = bool(_cfg("dream", True))                   # reflect on a session after /exit and write lessons to memory
-# LLMLingua-2 prose compression (CPU) for long non-code tool output; needs .venv-compress (see compress_server.py)
-COMPRESS_PORT = int(_cfg("compress_port", 18620))
-COMPRESS_MIN = int(_cfg("compress_min_chars", 6000))
-COMPRESS_RATE = float(_cfg("compress_rate", 0.45))
-COMPRESS_PY = APP_DIR / ".venv-compress" / "Scripts" / "python.exe"
-# run-based verification: syntax-check every edited file at once; before finishing a turn with edits, run the
-# project's real checks (tests / hardhat compile+test / lint) for the dirs that changed and make the model fix failures
-AUTO_CHECKS = bool(_cfg("auto_checks", True))
-CHECK_ROUNDS = int(_cfg("check_rounds", 3))         # max check->fix rounds per turn
-CHECK_TIMEOUT = int(_cfg("check_timeout", 300))
-GUIDES_DIR = APP_DIR / "guides"
-AUTO_REVIEW = str(_cfg("auto_review", "on"))      # on | off: fresh-context review of each turn's diff
-REVIEW_MIN_LINES = int(_cfg("review_min_lines", 12))
-DREAM_EVERY = int(_cfg("dream_every_turns", 10))   # Hermes-style memory review during long sessions (when idle)
+from inkbase import (APP_DIR, TUNE, STATE, SLOT_DIR, SESS_DIR, BACKUP_DIR, UNDO_DIR, LOG_FILE, CFG_FILE,
+                     MEMORY_DIR, RECALL_DB, CONFIG, _config, _cfg, log, _first,
+                     _EXE_NAME, LLAMA_DIR, MODELS_DIR, _HERMES, LLAMA_EXE, HERMES_EXE,
+                     QWEN_EXE, QWEN_DIR, QWEN_MODEL, QWEN_MMPROJ, QWEN_MM_ARGS,
+                     READ_LINES, READ_CHARS, GREP_MATCHES, GREP_PER_FILE, GLOB_SHOW, RUN_CHARS, MAX_TOKENS,
+                     COMPACT_TOKENS, PIN_EVERY, PIN_TOKENS, VERIFY, DREAM, COMPRESS_PORT, COMPRESS_MIN,
+                     COMPRESS_RATE, COMPRESS_PY, AUTO_CHECKS, CHECK_ROUNDS, CHECK_TIMEOUT, GUIDES_DIR,
+                     AUTO_REVIEW, REVIEW_MIN_LINES, DREAM_EVERY, DREAM_IDLE_S,
+                     _c, DIM, BOLD, ITAL, RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, GRAY, ACCENT, CLR,
+                     ANSI_RX, SPIN, short, ktok)
+from inkpolicy import (SHELL_WRITE, SHELL_READ, SHELL_EDIT, SCRATCH, _SRC, shell_misuse, shell_read_files,
+                       SAFE_CMD, PLAN_SAFE, DANGER_PATTERNS, dangerous_cmd, GUIDE_TRIGGERS, REQUEST_TRIGGERS)
 
 COMMON = ["--host", "127.0.0.1", "--jinja", "-np", "1", "--no-webui", "--load-mode", "none",
           "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "-ngl", "99", "--slot-save-path", str(SLOT_DIR)]
+# One model, one mode (2026-12-05): Inkling and Ornith are retired - ink runs Qwen4-35B-A3B at ~131k ctx,
+# ~25-33 tok/s write. Everything below is keyed "qwen" (config keys qwen_* keep working).
 PROFILES = {
-    "smart": dict(
-        title="Inkling 2 Mini Prime", port=18610, ctx=int(_cfg("smart_ctx", 65536)), exe=OFFICIAL_EXE, effort=str(_cfg("smart_effort", "ultra")),
-        # APEX-I MiniPlus V2.1 (IsValorum, 13.0 GB): looped-layer experts are 430 MiB/layer, so ALL of layers 6-17
-        # (36 of 48 layer visits per token) fit on an 8 GB card. Measured 2026-11-26 (b12728, 32k, -ub 256):
-        # 27.5 gen / 139-145 prefill tok/s vs IQ4_NL 19.3 / 76 (and 85 at -ub 256); coding eval 20/20 at effort low,
-        # same as IQ4_NL. With all looped layers on the GPU op-offload no longer hits bug #32910, but it measured slower
-        # (88 tok/s: copying the CPU-resident experts per batch costs more than CPU compute), so it stays off.
-        # DSpark draft head: 13.7 tok/s (60% accepted, verification with CPU experts too expensive) -> off.
-        # Inkling 2 Mini Prime (nokeep's fine-tune: thinks less, finishes multi-step work), Thinking Machines' released
-        # NVFP4 expert weights byte for byte (km6slf/Inkling-2-Mini-Prime-NVFP4-GGUF, 17.6 GB). Measured 2026-12-03 on
-        # ink's patched build, 64k ctx, experts of looped layers 6-9 on the GPU: 197 read / 15 write tok/s, 6.8 GB VRAM
-        # (official b12948: 93 / 15). All experts in RAM: 158 / 11.
-        model=_cfg("smart_model", _first(MODELS_DIR / "Inkling-2-Mini-Prime-NVFP4-Q8_0.gguf",
-                                          TUNE / "models" / "inkling2-mini-prime" / "Inkling-2-Mini-Prime-NVFP4-Q8_0.gguf",
-                                          MODELS_DIR / "Inkling-2-Mini-APEX-I-MiniPlus-V2.1.gguf",
-                                          TUNE / "models" / "inkling2-mini-apex" / "Inkling-2-Mini-APEX-I-MiniPlus-V2.1.gguf",
-                                          MODELS_DIR / "Inkling-2-Mini-IQ4_NL.gguf",
-                                          TUNE / "models" / "inkling2-mini" / "Inkling-2-Mini-IQ4_NL.gguf")),
-        # Older notes (IQ4_NL) - llama.cpp bug #32910 workaround: CPU prefill (--no-op-offload).
-        # Layers 6-17 run 3x per token, so their experts are worth 3x per GB of VRAM. 32k ctx + -ub 64 shrink KV and
-        # compute buffers enough to fit looped layers 6-13 on the GPU (~7.5 of 8.2 GB; 6-14 spills to shared memory).
-        # Measured 2026-11-25 (b12728): 21.0 gen / 77 prefill tok/s vs 14.2 / 45 with 64k, -ub 256, layer 6 only.
-        # Tried and rejected: IQ3_XXS core (27 tok/s but failed eval problems), DSpark drafter (no gain: 19.0 vs 19.0).
-        # --ctx-checkpoints 4: each SWA checkpoint is ~88MB of RAM (and disk in saved sessions); the default kept 26
-        # in one short session (2.3GB). An append-only agent only ever rolls back to the last message or two.
-        # Checkpoints every >=512 tokens (default 8192): the SWA layers can only roll back to a checkpoint, so dropping
-        # old reasoning (KEEP_REASONING) re-read the whole conversation from its first reply every other step
-        # (trace 2026-12-03: cached 5585 of 8-10k again and again, ~30 s each). 16 x ~90 MB of RAM.
-        args=["--alias", "inkling-local", "--ctx-checkpoints", str(_cfg("smart_checkpoints", 16)),
-              "--checkpoint-min-step", str(_cfg("smart_checkpoint_step", 512)), "-t", "8", "-tb", "16", "-b", "2048", *SMART_BATCH_ARGS,
-              # No n-gram speculation: +46% on a temp-0 copy benchmark, but in real agent runs at temp 1.0 only
-              # 20% of drafts were accepted (they fire during reasoning, not just copying) -> 10.8 vs 12.8 tok/s.
-              "--temp", str(_cfg("smart_temp", 0.6)), "--top-p", "1.0", "--top-k", "0", "--min-p", "0"],
-        # Memory layouts, fastest first; ensure_server tries them until one loads without spilling VRAM and remembers
-        # the winner (~/.ink/fit.json). KV is ~17 KB/token (only 4 of 24 layers are full-attention, x3 for the looped
-        # ones): 0.57 GB at 32k fits next to experts 6-13; ~4.2 GB at 244k does not -> KV in RAM (-nkvo), which frees
-        # VRAM for more experts but makes generation slow down as the context fills (CPU attention).
-        # Prime's NVFP4 expert layers are ~550 MB each (APEX MiniPlus: 430), so fewer fit: 6-9 next to 64k of KV.
-        fits=[([], 65536, r"6-10"), ([], 65536, r"6-9"), ([], 65536, r"6-8"), ([], 32768, r"6-11"), ([], 32768, r"6-9"),
-              (["-nkvo"], None, r"6-13"), (["-nkvo"], None, r"6-11"), (["-nkvo"], None, r"6-9")]),
-    "fast": dict(
-        title="Ornith 35B MiniPlus", port=18600, ctx=int(_cfg("fast_ctx", 131072)), exe=HERMES_EXE, effort=str(_cfg("fast_effort", "ultra")),
-        model=_cfg("fast_model", _first(MODELS_DIR / "Ornith-1.5-35B-A3B.APEX-I-MiniPlus-V2.1.gguf",
-                                         _HERMES / "models" / "Ornith-1.5-35B-A3B.APEX-I-MiniPlus-V2.1.gguf")),
-        # measured on this box at 128k: ~1,186 tok/s prefill, ~36 tok/s gen (ncmoe33-ub4k), 16/20 on the coding eval
-        args=["--alias", "ornith-local", "--chat-template-file", _first(APP_DIR / "templates" / "ornith.jinja", TUNE / "ornith-template.jinja"), "-t", "8",
-              "--temp", "0.6", "--top-k", "20", "--top-p", "0.95", "--min-p", "0"],
-        # KV ~11 KB/token (10 of 41 layers are attention): 1.4 GB at 128k, 2.7 GB at 244k, plus a bigger -ub compute
-        # buffer -> more expert layers on the CPU, or a smaller ubatch, or KV in RAM as the last resort.
-        fits=[(["--n-cpu-moe", "33", "-b", "4096", "-ub", "4096"], 131072, None),
-              (["--n-cpu-moe", "37", "-b", "4096", "-ub", "4096"], None, None),
-              (["--n-cpu-moe", "37", "-b", "2048", "-ub", "2048"], None, None),
-              (["--n-cpu-moe", "40", "-b", "2048", "-ub", "2048"], None, None),
-              (["-nkvo", "--n-cpu-moe", "33", "-b", "2048", "-ub", "2048"], None, None)]),
+    "qwen": dict(
+        title="Qwen4 35B-A3B", port=int(_cfg("qwen_port", 18670)), ctx=int(_cfg("qwen_ctx", 131072)),
+        exe=QWEN_EXE, effort=str(_cfg("qwen_effort", "high")),
+        model=_cfg("qwen_model", QWEN_MODEL),
+        # UD-IQ4_XS ~29.8GB incl the 20.5B PLE table: needs llama.cpp b12977 (qwen4exp day-0 build).
+        # Expert weights all in RAM, --load-mode none = +30% gen (weights resident), embedded MTP draft.
+        # Measured 2026-12-04: 31-33 gen / ~530 prefill tok/s; live agent runs ~25-26 write tok/s.
+        # The template accepts only xhigh/high/low/off reasoning_effort; vision via the mmproj sidecar.
+        args=["--alias", "qwen4-local", "-t", "8", "-tb", "16", "-b", "2048",
+              "-ub", str(_cfg("qwen_ubatch", 1024)), "--n-cpu-moe", "99", "--load-mode", "none",
+              "--temp", "1.0", "--top-k", "20", "--top-p", "0.95", "--min-p", "0",
+              "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"] + QWEN_MM_ARGS,
+        # layouts, tried in order: (1) -np 2 -> llama.cpp splits the ctx evenly over the slots (verified live:
+        # -c 131072 -> 2 slots x 65536), so the conversation would keep 65k and slot 1 serve a parallel subagent;
+        # on this 8GB card with mmproj it spills VRAM, so (2) plain single slot at the full ~131k ctx loads;
+        # (3) KV in RAM for bigger windows - gen slows as ctx fills, last resort.
+        fits=[(["-np", "2", "-c", "131072"], 65536, None), ([], None, None),
+              (["-nkvo"], 163840, None)]),
 }
-# 244k for Inkling needs the KV in RAM (-nkvo): measured 4-5 tok/s gen / 16-55 prefill vs ~20 / 73 at 32k on GPU.
-PROFILES["smart"]["ctx"] = int(_cfg("smart_ctx", 65536))
 FIT_FILE = STATE / "fit.json"
 VRAM_SPARE_MB = int(_cfg("vram_spare_mb", 150))  # less free VRAM than this after loading = spilled to shared memory
 WRITE_IN_HOME = bool(_cfg("write_anywhere_in_home", True))
 HOME_PRIVATE = {"appdata", "ntuser.dat"}  # plus every dot-folder (.ssh, .aws, .claude, .ink config ...)
-EFFORTS = ["none", "minimal", "low", "medium", "high", "max", "ultra"]
-# Ultra Code (Claude Code's top effort, adapted to one local GPU): highest reasoning, plan first, independent work
-# fanned out to concurrent subagents, and the strictest finish (always verified against the goal, always reviewed,
-# more check->fix rounds). The default; /effort high (or lower) turns it off.
-ULTRA_CHECK_ROUNDS = int(_cfg("ultra_check_rounds", 5))
-ULTRA_REASONING = str(_cfg("ultra_reasoning", "high"))  # what the chat template gets for `ultra`
-SUB_TOOL_LOCK = threading.RLock()
-
-# ---------------------------------------------------------------- terminal styling
-def _c(code):
-    return lambda s: f"\x1b[{code}m{s}\x1b[0m"
-DIM, BOLD, ITAL = _c("2"), _c("1"), _c("3")
-RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, GRAY = _c("31"), _c("32"), _c("33"), _c("34"), _c("35"), _c("36"), _c("90")
-ACCENT = _c("38;5;209")
-CLR = "\r\x1b[2K"
-
-ANSI_RX = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
+EFFORTS = ["none", "minimal", "low", "medium", "high", "max"]
 
 class RpcIO:
     """--rpc mode (see PROTOCOL.md): events out as JSON lines on the real stdout; stray prints go to stderr.
@@ -287,15 +165,6 @@ def out(s="", end="\n"):
         return
     sys.stdout.write(s + end)
     sys.stdout.flush()
-
-def short(s, n):
-    s = " ".join(str(s).split())
-    return s if len(s) <= n else s[: n - 1] + "…"
-
-def ktok(n):
-    return f"{n/1000:.1f}k" if n >= 1000 else str(n)
-
-SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 # ---------------------------------------------------------------- server management
 def health(port):
@@ -428,11 +297,11 @@ def ensure_server(key):
         time.sleep(2)
     if not Path(p["exe"]).is_file():
         out(f"{RED('llama-server not found:')} {p['exe']}")
-        out(GRAY(f"  run install.ps1 in {APP_DIR} to install it, or set smart_exe/fast_exe in {CFG_FILE}"))
+        out(GRAY(f"  run install.ps1 in {APP_DIR} to install it, or set qwen_exe in {CFG_FILE}"))
         return False
     if not Path(p["model"]).is_file():
         out(f"{RED('model not found:')} {p['model']}")
-        out(GRAY(f"  run install.ps1 in {APP_DIR} to download the models, or set smart_model/fast_model in {CFG_FILE}"))
+        out(GRAY(f"  run install.ps1 in {APP_DIR} to download the model, or set qwen_model in {CFG_FILE}"))
         return False
     if port_busy(p["port"]):  # our server is still loading (started by another ink): wait for it
         return _start_server(key, None)
@@ -453,7 +322,7 @@ def ensure_server(key):
         for pid in find_servers(p["model"]):
             kill(pid)
         time.sleep(2)
-    fallback = 32768 if key == "smart" else 131072
+    fallback = 32768  # the only profile (qwen): a VRAM-KV 32k window always fits; the fit ladder handles the rest
     if p["ctx"] > fallback:
         out(YELLOW(f"no layout fits {ktok(p['ctx'])} context - falling back to {ktok(fallback)}"))
         p["ctx"] = fallback
@@ -516,6 +385,15 @@ def server_post(port, path, body, timeout=600):
     except Exception:
         return r.status, {"raw": data[:300]}
 
+def conn_dead(e):
+    """True if the model server connection dropped (server died/restarted), not a model error."""
+    if isinstance(e, (ConnectionRefusedError, ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
+        return True
+    s = repr(e)
+    return any(x in s for x in ("ConnectionRefused", "ConnectionReset", "ConnectionAborted", "Connection reset",
+                                "RemoteDisconnected", "BrokenPipe", "Connection aborted", "Broken pipe",
+                                "IncompleteRead"))
+
 # ---------------------------------------------------------------- tools
 SHELL_BASH = r"C:\Program Files\Git\bin\bash.exe"
 HAVE_BASH = Path(SHELL_BASH).exists() if IS_WIN else True
@@ -528,7 +406,7 @@ def tool(name, desc, props, req):
 
 S, I, B = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
 TOOLS = [
-    # Parameter names are chosen so alphabetical order (Inkling's template sorts keys) is the natural writing
+    # Parameter names are chosen so alphabetical order (some model templates sort tool-arg keys) is the natural writing
     # order: file first, then find, then replace. With path/old_string/new_string the model wrote new before old
     # and sometimes forgot the path after the long strings.
     tool("read_file", "Read a text file (numbered lines). Use offset/limit for big files.",
@@ -590,79 +468,10 @@ if not _cfg("allow_claude", False):
     TOOLS = [t for t in TOOLS if t["function"]["name"] != "ask_claude"]
 READ_ONLY = {"read_file", "grep", "glob", "plan", "ask_claude", "recall", "map", "playtest", "web", "agent"}
 
-# expert guides (guides/*.md): suggested once per session when the work touches their area
-GUIDE_TRIGGERS = [
-    ("solidity-security.md", lambda path, text: path.endswith(".sol") or "hardhat" in path),
-    ("web3-frontend.md", lambda path, text: bool(re.search(r"from ['\"](wagmi|viem|ethers)", text or ""))),
-    ("game-architecture.md", lambda path, text: bool(re.search(r"from ['\"][^'\"]*three|requestAnimationFrame|THREE\.", text or ""))),
-    ("typescript.md", lambda path, text: path.endswith((".ts", ".tsx")) and not path.endswith(".d.ts")),
-    ("real-money-games.md", lambda path, text: bool(re.search(r"\b(bet|wager|payout|stake|jackpot|cashout|cash.?mode)\b", text or "", re.I))),
-]
-REQUEST_TRIGGERS = [
-    ("game-design.md", re.compile(r"\b(mechanic|game ?feel|juice|gameplay|level design|difficulty|progression|combo|"
-                                  r"controls?|fun|player experience|onboarding)\b", re.I)),
-    ("new-project.md", re.compile(r"(\bfrom scratch\b|\bnew\b(?:\s+[\w-]+){0,3}\s+(project|game|app|site|website|dapp)\b|"
-                                  r"\b(build|create|make|start|scaffold|set ?up)\b(?:\s+[\w-]+){0,5}\s+"
-                                  r"(project|game|app|site|website|dapp|platform|clone|mvp)\b)", re.I)),
-    ("stack.md", re.compile(r"(\bfrom scratch\b|\bnew\b(?:\s+[\w-]+){0,3}\s+(project|game|app|site|dapp)\b|\b(which|what) (library|framework|stack)\b|"
-                            r"\b(latest|modern|best) (tech|technolog|stack|librar|framework)|\bupgrade\b|\bmigrate\b)", re.I)),
-    ("frontend-ui.md", re.compile(r"\b(ui|ux|screen|page|menu|hud|lobby|landing|dashboard|design|restyle|style|css|"
-                                  r"layout|responsive|animation|modal|button|theme|frontend|front-end)\b", re.I)),
-    ("backend-api.md", re.compile(r"\b(server|api|backend|back-end|websocket|realtime|multiplayer|database|db|endpoint|"
-                                  r"auth|login|siwe|ledger|postgres|redis|cash ?mode)\b", re.I)),
-    ("testing.md", re.compile(r"\b(tests?|testing|coverage|e2e|playwright|vitest|fuzz|flaky)\b", re.I)),
-    ("delivery.md", re.compile(r"\b(deploy|deployment|readme|ci|release|ship|publish|render|vercel|production|docker)\b", re.I)),
-    ("real-money-games.md", re.compile(r"\b(casino|blackjack|poker|roulette|slots?|dice|crash game|bet|betting|"
-                                       r"wager|cash ?mode|real.money|provably.fair|escrow|jackpot|lottery)\b", re.I)),
-    ("game-economy.md", re.compile(r"\b(economy|tokenomics|emission|apr|apy|reward rate|sink|faucet|inflation|"
-                                   r"play.to.earn|p2e|staking reward)\b", re.I)),
-]
-SAFE_CMD = re.compile(r"^\s*(ls|pwd|cat|head|tail|wc|echo|which|type|file|stat|du|df|tree|rg|grep|find|"
-                      r"git (status|diff|log|show|branch|remote|rev-parse|ls-files|blame)|"
-                      r"python3? --version|node --version|npm (ls|--version)|dir|Get-ChildItem|Get-Content)\b")
-# stricter subset allowed in plan mode: inspection only, no find -exec/-delete, no redirection/pipes
-PLAN_SAFE = re.compile(r"^\s*(ls|pwd|cat|head|tail|wc|which|stat|du|df|tree|rg|grep|"
-                       r"git (status|diff|log|show|branch|remote|rev-parse|ls-files|blame)|"
-                       r"dir|Get-ChildItem|Get-Content)\b")
-
-_SRC = r"[\w./\\*-]+\.(py|pyi|js|jsx|ts|tsx|mjs|cjs|json|md|txt|toml|ya?ml|ini|cfg|html|css|scss|c|h|cc|cpp|hpp|rs|go|java|kt|cs|rb|php|sh|ps1|sql|vue|svelte|lua|swift)\b"
-SHELL_WRITE = re.compile(r"(cat|echo|printf|tee)\b[^|]*(>>?|\btee\b)\s*['\"]?" + _SRC + r"|<<-?\s*['\"]?\w+['\"]?[^\n]*\n[\s\S]*(open\(|write)|"
-                         r"\bsed\s+(-\w*\s+)*-i|\bperl\s+-[\w]*i|python3?\s+-c\s+.*(open\(|\.write)|>\s*['\"]?" + _SRC + r"\s*<<")
-SHELL_READ = re.compile(r"(^|&&|;|\|\||\n)\s*(cat|head|tail|less|more|type)\s+(-\S+\s+)*['\"]?" + _SRC + r"['\"]?(\s+['\"]?" + _SRC + r"['\"]?)*\s*($|&&|;|\n|2>)")
-
-def shell_misuse(cmd):
-    """Steer the model to the dedicated tools (they show diffs, ask permission and keep encodings)."""
-    if SHELL_WRITE.search(cmd):
-        return ("Error: don't modify files through the shell. Use edit_file for changes (or write_file for new files) "
-                "so the user sees a diff. Nothing was run.")
-    return None
-
-def shell_read_files(cmd):
-    """Files a cat/head/tail command reads: counted as read, so edits after a shell read don't bounce."""
-    if not SHELL_READ.search(cmd):
-        return []
-    return [m.group(0) for m in re.finditer(_SRC, cmd)]
-
-# Refused even with auto-approve on: these destroy data irreversibly, so a mistaken model call must not run them.
-DANGER_PATTERNS = [
-    (re.compile(r"\brm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+)+/(?:\s|$|\*)"), "recursive delete of /"),
-    (re.compile(r"\brm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+)+~(?:\s|$|/(?:\s|$))"), "recursive delete of your home directory"),
-    (re.compile(r"\brm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+)+[a-zA-Z]:[\\/](?:\s|$|\*)"), "recursive delete of a drive"),
-    (re.compile(r"\bmkfs(?:\.\w+)?\b"), "filesystem format"),
-    (re.compile(r"\b(?:diskpart|fdisk)\b"), "disk partitioning"),
-    (re.compile(r"\bformat\s+[a-zA-Z]:"), "drive format"),
-    (re.compile(r"\bdd\b[^\n]*\bof\s*=\s*/dev/"), "raw write to a device"),
-    (re.compile(r"\bdel\s+(?:/[a-zA-Z]\s+)*[a-zA-Z]:[\\/]?(?:\s|$|\*)", re.I), "delete from a drive root"),
-    (re.compile(r"\brd\s+/s\s+/q\s+[a-zA-Z]:[\\/]?(?:\s|$|\*)", re.I), "remove a drive"),
-    (re.compile(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"), "fork bomb"),
-    (re.compile(r"\b(?:shutdown|reboot)\b", re.I), "power off the machine"),
-]
-
-def dangerous_cmd(cmd):
-    for rx, why in DANGER_PATTERNS:
-        if rx.search(cmd):
-            return why
-    return None
+def auto_allow_run(cmd):
+    """True if a shell command is simple and safe enough to run without asking: on the SAFE_CMD list,
+    no redirection/pipes/chaining, no rm/del/find -delete (anything that can destroy files)."""
+    return bool(SAFE_CMD.match(cmd)) and not re.search(r"[>&|]|\brm\b|\bdel\b|&&|;|\|\||-delete\b|-exec\b", cmd)
 
 ERR_LINE = re.compile(r"error|exception|traceback|failed|fatal|warning", re.I)
 
@@ -953,11 +762,11 @@ class Tools:
                 break
         proc.wait(5) if not killed else None
         text = (chunks[0] if chunks else b"").decode("utf-8", "replace").replace("\r\n", "\n")
-        m = re.search(rf"\n?{marker}(.*)\n?$", text)
+        m = re.search(rf"(?:^|\n){marker}([^\n]*)\s*$", text)
         if m:
             newcwd = m.group(1).strip()
-            text = text[: m.start()]
-            if newcwd and Path(newcwd).is_dir():
+            if newcwd and Path(newcwd).is_dir():  # only trust the marker when it really is the final cwd line
+                text = text[: m.start()]
                 self.cwd = Path(newcwd)
         text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text).rstrip()
         code = proc.returncode
@@ -1099,15 +908,25 @@ PLAN MODE is ON - you are planning, not building:
 class Interrupted(Exception):
     pass
 
-MAX_STEPS = float("inf")  # no cap on tool-use rounds per user message
+MAX_STEPS = int(_cfg("steps_hard_cap", 150))  # per user message; past this the turn hands back to the user
+STEPS_SOFT = int(_cfg("steps_soft_cap", 80))  # one wrap-up nudge when a single turn runs this long
+
+
+def step_note(steps, soft=None):
+    """The one-shot wrap-up nudge at the soft step cap (None otherwise). Bounds a runaway turn without
+    blocking legitimately long work: the model is told to finish and summarize, not to stop mid-task."""
+    soft = STEPS_SOFT if soft is None else soft
+    if steps != soft:
+        return None
+    return (f"[harness] This turn has taken {steps} tool rounds. Wrap it up now: finish what you are running, "
+            "state what is done and what remains, end with a short summary - no new big pieces of work this "
+            "round. The user can tell you to continue.")
 BIG_WRITE = int(_cfg("big_write_lines", 150))       # nudge to run code after writing this many untested lines
 STEP_CHECKS = bool(_cfg("step_checks", True))      # run the project checks when a plan step is marked done
 TS_AFTER_EDIT = bool(_cfg("ts_after_edit", True))  # tsc --noEmit after a step that edited TypeScript
 FOLLOW_PROJECT = bool(_cfg("follow_project", True))  # move the session into the project folder being built
 ORIENT = bool(_cfg("orient", True))                # repo map with the first prompt of a session
 ORIENT_TOKENS = int(_cfg("orient_tokens", 1200))
-SHELL_EDIT = re.compile(r"\b(sed|gsed)\s+(-[a-zA-Z]*i|--in-place)|\bperl\s+-[a-zA-Z]*i|"
-                        r"\b(Set-Content|Add-Content|Out-File)\b[^|]*\.(js|mjs|ts|tsx|jsx|py|sol|html|css|json)\b")
 CHURN_AT = int(_cfg("churn_edits", 6))             # edits to one file without a passing check -> step back
 STUCK_AT = int(_cfg("stuck_after_failures", 3))     # same check failing this often -> guided step back
 ESCALATE = str(_cfg("escalate", "local"))          # "local": a fresh-context debug subagent (same local model); "off"
@@ -1115,10 +934,8 @@ ESCALATE_MAX = int(_cfg("escalate_max_per_session", 3))
 STEP_BUDGET_MIN = float(_cfg("step_budget_minutes", 30))  # one plan step taking longer -> re-plan
 FAIL_NAME = re.compile(r"^\s*(?:FAIL\s+|×\s+|✗\s+|✖\s+|not ok \d+ - |FAILED\s+|\d+\) )(.{6,200}?)\s*$")
 TEST_CMD = re.compile(r"\b(vitest|jest|mocha|node --test|npm (run )?test|npx hardhat test|forge test|pytest|playwright)\b")
-SCRATCH = re.compile(r"^(dbg|debug|tmp|temp|scratch|chk|check_tmp|try|playground|test_tmp)[\w.-]*\.(ts|tsx|js|mjs|cjs|py|txt|json|log)$|"
-                     r"^[\w-]*_(tmp|debug|scratch)\.\w+$", re.I)
 KEEP_REASONING = int(_cfg("keep_reasoning", 1))    # past assistant messages that keep their thinking (-1 = all)
-COMPACT_AT = {"fast": int(_cfg("fast_compact_tokens", 120000)), "smart": int(_cfg("smart_compact_tokens", 10 ** 9))}
+COMPACT_AT = {"qwen": int(_cfg("qwen_compact_tokens", max(32000, min(int(PROFILES["qwen"]["ctx"]) - 8000, 120000))))}
 TRACE_ON = bool(_cfg("trace", True))               # live session trace in ~/.ink/trace (for ink_watch.py)
 TRACE_CHARS = int(_cfg("trace_chars", 1500))
 AUTO_BUILD = bool(_cfg("auto_build", True))        # plan mode: build by itself once the plan is checked and solid
@@ -1131,7 +948,7 @@ KV_BUDGET = float(_cfg("kv_budget_gb", 12)) * 1e9  # saved session KV caches kep
 KV_MAX_DAYS = float(_cfg("kv_max_days", 3))
 # seconds a full re-read may take before ink compacts first (switching model/effort/mode re-reads everything)
 REREAD_MAX_S = float(_cfg("reread_max_seconds", 180))
-PREFILL_TPS = {"smart": float(_cfg("smart_prefill_tps", 330 if "--no-op-offload" not in SMART_BATCH_ARGS else 140)), "fast": float(_cfg("fast_prefill_tps", 1100))}
+PREFILL_TPS = {"qwen": float(_cfg("qwen_prefill_tps", 530))}
 
 def prune_kv():
     """Saved conversation caches are ~17 KB/token and don't compress (measured: zstd saves 4%), so keep only the
@@ -1171,7 +988,7 @@ class Agent:
         self.yolo = yolo
         self.show_thinking = show_thinking
         self.plan_mode = plan_mode
-        self.split = split  # phase-split: plan on smart (Inkling), build on fast (Ornith)
+        self.split = split  # inert: phase-split was removed when ink went single-model (only qwen)
         self.allowed = set()  # tool names / command prefixes allowed for this session
         self.undo_stack = []  # file edits this session, newest last (backed up on disk)
         self.stop = threading.Event()
@@ -1298,22 +1115,15 @@ class Agent:
         if plan == self.plan_mode:
             out(GRAY(f"already in {'plan' if plan else 'build'} mode"))
             return
-        # a new system prompt invalidates the whole cache (and split mode also switches model)
-        self.reread_guard("smart" if (self.split and plan) else "fast" if self.split else self.profile,
-                          "changing mode", cached=False)
+        # a new system prompt invalidates the whole cache
+        self.reread_guard(self.profile, "changing mode", cached=False)
         self.plan_mode = plan
         self.messages[0] = {"role": "system", "content": system_prompt(self.cwd, self.plan_mode)}
         if plan:
             out(GRAY("plan mode ON · read-only research · edits and commands disabled · /plan off or /build to execute"))
         else:
             out(GRAY("build mode ON · edits and commands enabled"))
-        switched = False
-        if self.split:
-            want = "smart" if plan else "fast"
-            if want != self.profile:
-                switch(self, want)  # reloads the model for this phase (KV cache keeps the conversation)
-                switched = True
-        if len(self.messages) > 1 and not switched:
+        if len(self.messages) > 1:
             threading.Thread(target=self.warm, daemon=True).start()
         emit("stats", mode=self.mode_name(), model=self.P["title"], effort=self.effort,
              ctx_used=self.ctx_used, ctx=self.P["ctx"])
@@ -1350,7 +1160,7 @@ class Agent:
 
     def cold_compact(self, keep_tokens=None):
         """Compaction without the model, for a big session whose saved cache is gone: rebuilding it would mean
-        re-reading everything (~45 min for 200k on Inkling). Keeps the verbatim brief (requests, goal, key points,
+        re-reading everything (~6 min for 200k on qwen4). Keeps the verbatim brief (requests, goal, key points,
         plan, changed files), the last summary, and the most recent messages that fit in keep_tokens."""
         keep_tokens = keep_tokens or int(_cfg("cold_keep_tokens", 12000))
         msgs = self.messages[1:]
@@ -1394,13 +1204,10 @@ class Agent:
         except Exception:
             return False
 
-    def ultra(self):
-        return self.effort == "ultra"
-
     def kwargs(self):
-        if self.profile == "smart":
-            return {"reasoning_effort": ULTRA_REASONING if self.ultra() else self.effort}
-        return {"enable_thinking": self.effort != "none"}
+        # the Qwen4 template accepts only xhigh/high/low/off; ink's 6-level scale maps onto it
+        return {"reasoning_effort": {"none": "off", "minimal": "off", "low": "low",
+                                     "medium": "high", "high": "high", "max": "xhigh"}.get(self.effort, "high")}
 
     # -- prompt cache warm-up / persistence
     def cache_key(self):
@@ -1664,9 +1471,20 @@ class Agent:
         self.display_prompt = None
         if getattr(self, "_traced", None) is None:  # trace this session from its next message on
             self._traced = len(self.messages)
-        orient = (self.orientation() if not self.requests else "") + self.request_briefs(text) + self.ultra_brief(text)
-        self.messages.append({"role": "user", "content": text + (f"\n\n[UserPromptSubmit hook]\n{extra}" if extra else "")
-                              + orient})
+        orient = (self.orientation() if not self.requests else "") + self.request_briefs(text)
+        umsg = text + (f"\n\n[UserPromptSubmit hook]\n{extra}" if extra else "") + orient
+        imgs = getattr(self, "pending_images", None) or []
+        self.pending_images = []
+        if imgs:
+            if self.profile == "qwen" and QWEN_MM_ARGS:
+                self.messages.append({"role": "user", "content": [{"type": "text", "text": umsg}]
+                                      + [{"type": "image_url", "image_url": {"url": u}} for u in imgs]})
+            else:
+                self.messages.append({"role": "user", "content": umsg})
+                out(GRAY("  (attached images dropped: this model has no vision)"))
+                emit("notice", level="warn", text="images dropped: no vision on this model - switch with /qwen")
+        else:
+            self.messages.append({"role": "user", "content": umsg})
         self.requests.append(text)
         self.stop.clear()
         t_turn = time.time()
@@ -1674,10 +1492,10 @@ class Agent:
         steps, nudged, verified, critiques = 0, False, False, 0
         self._auto_build = False
         check_rounds, checked_at, check_report = 0, -1, ""
-        rounds = max(CHECK_ROUNDS, ULTRA_CHECK_ROUNDS) if self.ultra() else CHECK_ROUNDS
         self.turn_changes, self.pin_step = 0, 0
         self.turn_files = set()
         self._reviewed = False
+        self.server_retried = False
         self.sigs, self.fail_streak, self.since_plan, self.plan_hinted = {}, 0, 0, bool(self.plan)
         self.fail_counts, self.fail_text, self.stuck_noted = {}, {}, {}
         self.churn, self.churn_noted = {}, {}
@@ -1703,6 +1521,21 @@ class Agent:
                 return
             except Exception as e:
                 active.clear()
+                if conn_dead(e) and not getattr(self, "server_retried", False):
+                    # the model server died mid-turn (OOM, crash, manual stop): restart it once and retry the step
+                    self.server_retried = True
+                    out(f"{CLR}{YELLOW('⚠ model server connection lost - restarting and retrying…')} {GRAY(short(str(e), 120))}")
+                    log(f"server connection lost, restarting: {e!r}")
+                    try:
+                        if not health(self.P["port"]):  # our server is really gone; a live one belongs to another session
+                            for pid in find_servers(self.P["model"]):
+                                kill(pid)
+                            time.sleep(2)
+                    except Exception as ke:
+                        log(f"kill stale servers failed: {ke!r}")
+                    if ensure_server(self.profile):
+                        steps -= 1  # this step is retried, not counted
+                        continue
                 out(f"{CLR}{RED('error:')} {e}")
                 log(f"turn error: {e!r}")
                 if "exceed" in str(e) and "context" in str(e):
@@ -1761,7 +1594,7 @@ class Agent:
                 # run-based verification: the project's real checks for the dirs this turn changed. Failures go back
                 # to the model (max CHECK_ROUNDS times); re-run only if it edited something since the last run.
                 if (AUTO_CHECKS and self.turn_files and not self.plan_mode and not asking
-                        and check_rounds < rounds and checked_at != self.turn_changes):
+                        and check_rounds < CHECK_ROUNDS and checked_at != self.turn_changes):
                     check_rounds += 1
                     checked_at = self.turn_changes
                     rep, ok, n = self.project_check(changed=sorted(self.turn_files), label="Auto-check")
@@ -1770,7 +1603,7 @@ class Agent:
                         break
                     if n and not ok:
                         self.count_failures(rep)
-                        last = check_rounds >= rounds
+                        last = check_rounds >= CHECK_ROUNDS
                         self.messages.append({"role": "user", "content": "[harness] Automatic checks after your "
                                               "changes FAILED:\n" + rep + "\n\nFind the root cause and fix it. Don't "
                                               "weaken, skip or delete tests. If a failure is clearly unrelated to your "
@@ -1779,7 +1612,7 @@ class Agent:
                         continue
                     check_report = rep if n else ""
                 # plan -> execute -> check: before finishing a turn that changed files, check against the goal once
-                big = self.turn_changes >= 2 or len(self.plan) >= 3 or self.ultra()
+                big = self.turn_changes >= 2 or len(self.plan) >= 3
                 if VERIFY and big and self.turn_changes and not verified and not self.plan_mode and not asking:
                     verified = True
                     out(GRAY("  checking the work against the goal…"))
@@ -1826,13 +1659,7 @@ class Agent:
                 break
             stop_turn = False
             results = []
-            fanned = self.fan_out(msg["tool_calls"])
             for tc in msg["tool_calls"]:
-                if tc["id"] in fanned:
-                    result = fanned[tc["id"]]
-                    results.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
-                    self.track(tc, result)
-                    continue
                 if stop_turn:
                     results.append({"role": "tool", "tool_call_id": tc["id"], "content": "Skipped."})
                     continue
@@ -1840,6 +1667,9 @@ class Agent:
                 results.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
                 self.track(tc, result)
             note = self.guidance(steps)
+            cap = step_note(steps)
+            if cap:
+                note = (note + "\n\n" if note else "") + cap
             tsn = self.typecheck_step()
             if tsn:
                 note = (note + "\n\n" if note else "") + tsn
@@ -1935,19 +1765,6 @@ class Agent:
             return ""
         return ("\n\n[harness] Project overview of " + str(self.cwd) + " (generated, so you can skip exploring; "
                 "read_file the parts you will change):\n" + res)
-
-    def ultra_brief(self, text):
-        """Ultra Code: how to work a real task (not for a quick question or a chat reply)."""
-        if not self.ultra() or self.plan_mode or len(text.split()) < 6 or text.startswith("[harness]"):
-            return ""
-        n = spare_slots(self.P["port"])
-        return ("\n\n[harness] Ultra Code is on - for a real task (skip this for a quick question): "
-                "1. Plan first with the plan tool: goal, key points, small steps that each say how they are verified. "
-                "2. Fan out: put independent work - exploring separate areas of the code, researching an API, "
-                "reviewing a risky part, writing tests for a finished piece - into several agent calls in ONE reply; "
-                f"ink runs them at the same time ({n} at once on this server) and you get back short reports, so your "
-                "own context stays small. Never fan out edits to the same files. "
-                "3. Build step by step, run each step, and do not finish until every key point is verified.")
 
     def typecheck_step(self):
         """TypeScript edits this step: run tsc right away (the bugs of a 300-line untested file surface at once,
@@ -2083,50 +1900,33 @@ class Agent:
     def all_tools(self):
         return TOOLS
 
-    def sub_tool(self, tc, who, tools=None):
+    def sub_tool(self, tc, who, tools_inst=None):
         """Run a subagent's tool call with its own read/dedup state (the main context never saw those reads).
-        Concurrent subagents think in parallel; their tool calls (milliseconds) take turns here."""
-        with SUB_TOOL_LOCK:
-            main = self.tools
-            if tools is None:
-                if getattr(self, "_sub_tools", None) is None or self._sub_tools.cwd != main.cwd:
-                    self._sub_tools = Tools(main.cwd)
-                tools = self._sub_tools
-            self.tools = tools
-            try:
-                res, _ = self.exec_tool(tc)
-            finally:
-                self.tools = main
-            return res
-
-    def fan_out(self, calls):
-        """Ultra Code: several agent calls in one reply run at the same time (as many as the server has spare
-        slots; the rest queue). Returns {tool_call_id: report} for the calls it ran."""
-        jobs = [tc for tc in calls if tc["function"]["name"] == "agent"]
-        if len(jobs) < 2 or self.stop.is_set():
-            return {}
-        width = min(len(jobs), spare_slots(self.P["port"]))
-        out(f"{ACCENT('●')} {BOLD('Fan-out')}({len(jobs)} agents, {width} at a time)")
-        res = {}
-        def one(tc):
-            try:
-                args = json.loads(tc["function"].get("arguments") or "{}")
-            except Exception:
-                return tc["id"], "Error: bad JSON arguments"
-            kind, task = str(args.get("kind") or "explore"), str(args.get("task") or "")
-            if self.plan_mode and kind == "test":
-                return tc["id"], "Error: plan mode: the test agent can change files; use explore or review"
-            try:
-                return tc["id"], self.run_subagent(kind, task)
-            except Exception as e:
-                return tc["id"], f"Error: {e}"
-        from concurrent.futures import ThreadPoolExecutor
-        t0 = time.time()
-        with ThreadPoolExecutor(max_workers=width) as pool:
-            for tid, rep in pool.map(one, jobs):
-                res[tid] = rep
-        self.say(f"fan-out: {len(jobs)} agents done in {time.time() - t0:.0f}s")
+        Parallel subagents pass a dedicated Tools instance and serialize here - tool calls are fast and
+        read-only; the model calls themselves run concurrently on separate slots."""
+        if tools_inst is not None:
+            self._sub_lock = getattr(self, "_sub_lock", None) or threading.Lock()
+            with self._sub_lock:
+                main = self.tools
+                self.tools = tools_inst
+                try:
+                    res, _ = self.exec_tool(tc)
+                finally:
+                    self.tools = main
+                return res
+        main = self.tools
+        if getattr(self, "_sub_tools", None) is None or self._sub_tools.cwd != main.cwd:
+            self._sub_tools = Tools(main.cwd)
+        self.tools = self._sub_tools
+        try:
+            res, _ = self.exec_tool(tc)
+        finally:
+            self.tools = main
         return res
+
+    def new_sub_tools(self):
+        """A fresh Tools instance for one parallel subagent (its own read dedup / line-shift state)."""
+        return Tools(self.tools.cwd)
 
     def run_subagent(self, kind, task, context=""):
         from agents import Subagent, Router, load_agents
@@ -2134,7 +1934,24 @@ class Agent:
         if not spec:
             raise ToolError(f"unknown agent kind {kind!r}")
         self.router = getattr(self, "router", None) or Router(log)
-        return Subagent(self, spec, self.router, Tools(self.tools.cwd)).run(task, context)
+        self._sub_tools = Tools(self.tools.cwd)
+        return Subagent(self, spec, self.router).run(task, context)
+
+    def run_subagents_parallel(self, jobs):
+        """jobs: [(kind, task, context)]. Threads agents on the server's free slots; sequential fallback.
+        The main conversation's KV sits untouched on slot 0 while agents own slots 1..n-1."""
+        from agents import run_parallel
+        try:
+            reps = run_parallel(self, jobs)
+        except Exception as e:
+            log(f"parallel agents failed: {e!r}")
+            reps = None
+        if reps is None:
+            if len(jobs) > 1:
+                out(GRAY("  (no free slots for parallel agents - running them one after another)"))
+            return [self.run_subagent(k, t, c) for k, t, c in jobs]
+        emit("toast", text=f"{len(reps)} agents finished in parallel", ms=5000)
+        return reps
 
     def auto_review(self):
         """Independent review of this turn's diff by a fresh-context reviewer (dsh-style auto-review)."""
@@ -2142,11 +1959,25 @@ class Agent:
             return None
         diff = self.cp.diff_since(self.turn_cp)
         lines = sum(1 for l in diff.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---")))
-        if lines < (1 if self.ultra() else REVIEW_MIN_LINES):
+        if lines < REVIEW_MIN_LINES:
             return None
         out(f"{ACCENT('●')} {BOLD('Review')}({lines} changed lines)")
+        # the reviewer has read-only tools (no shell to check reality): hand it the cheap facts, so claims like
+        # "the repo does not exist" die here instead of costing refute rounds in the main conversation
+        facts = []
+        try:
+            r = subprocess.run(["git", "log", "--oneline", "-2"], cwd=self.tools.cwd, capture_output=True,
+                               text=True, timeout=10)
+            facts.append("git log:\n" + (r.stdout or "(no commits yet)"))
+            r = subprocess.run(["git", "status", "--short"], cwd=self.tools.cwd, capture_output=True,
+                               text=True, timeout=10)
+            facts.append("git status:\n" + (r.stdout.strip() or "(clean)"))
+        except Exception:
+            pass
         task = ("Review this change.\nGoal: " + (self.goal or short(self.requests[-1] if self.requests else "", 600)) +
                 ("\nKey points:\n" + "\n".join(f"- {k}" for k in self.key_points) if self.key_points else "") +
+                "\n\nVerified host facts (trust these; do not claim they are otherwise):\n" +
+                ("\n".join(facts) if facts else "(none)") +
                 "\n\nThe quality bar (report violations that matter, not style nits):\n" +
                 self.guide_brief("engineering-standard.md", 2200) +
                 "\n\nDiff:\n" + diff[:30000])
@@ -2351,6 +2182,18 @@ class Agent:
                 kind, task = str(args.get("kind") or "explore"), str(args.get("task") or "")
                 if self.plan_mode and kind == "test":
                     raise ToolError("plan mode: the test agent can change files; use explore or review")
+                jobs = [(kind, task, "")]
+                for a in (args.get("also") or [])[:3]:
+                    if isinstance(a, dict) and a.get("kind") and a.get("task"):
+                        if self.plan_mode and a.get("kind") == "test":
+                            continue  # plan mode: no mutating agents
+                        jobs.append((str(a["kind"]), str(a["task"]), ""))
+                if len(jobs) > 1:
+                    out(f"{ACCENT('●')} {BOLD('Agent')}({len(jobs)} parallel: " +
+                        "; ".join(f"{k}: {short(t, 40)}" for k, t, _ in jobs) + ")")
+                    reps = self.run_subagents_parallel(jobs)
+                    return ("\n\n---\n\n".join(f"[{k}] {r}" for (k, _, _), r in zip(jobs, reps)),
+                            self.stop.is_set())
                 out(f"{ACCENT('●')} {BOLD('Agent')}({kind}: {short(task, 80)})")
                 rep = self.run_subagent(kind, task)
                 return rep, self.stop.is_set()
@@ -2684,6 +2527,9 @@ class Agent:
         else:
             out(f"  {GRAY('⎿')}  {GREEN(f'+{added}')} {RED(f'-{removed}')}")
             res = f"Updated {p} (+{added} -{removed} lines)."
+        if existed and not backup:
+            res += ("\n[WARNING] no backup of the previous version could be written (disk full?): "
+                    "/undo cannot restore this edit.")
         if bad:
             out(f"  {GRAY(' ')}  {RED('✗ syntax: ' + short(bad.splitlines()[0], 110))}")
         grown = len(new.splitlines()) if old is None else added
@@ -2778,6 +2624,7 @@ class Agent:
         if RPC:
             emit("diff", id=getattr(self, "cur_tool", ""), path=self.tools.rel(p), added=added, removed=removed,
                  created=not old, diff="\n".join(diff[:400]) if old else "\n".join("+" + l for l in b[:200]))
+            self._ask_diff = "\n".join(diff[:120]) if old else "\n".join("+" + l for l in b[:120])
             return added, removed
         shown = diff[:40] if old else [f"+{l}" for l in b[:20]]
         for l in shown:
@@ -2797,6 +2644,10 @@ class Agent:
     def permit(self, kind, detail):
         # graded safety: inside the project everything runs in auto mode; leaving it always asks
         if kind == "run":
+            why = dangerous_cmd(detail)  # refused even with auto/yolo on: irreversible destruction
+            if why:
+                return False, (f"Refused: {why}. This is blocked even in auto mode - find another way, "
+                               "or the user can run it themselves.")
             for rx in (self.hooks.settings.get("deny") if self.hooks else []) or []:
                 if re.search(rx, detail):
                     return False, f"This command is denied by your settings (deny: {rx}). Find another way."
@@ -2804,7 +2655,7 @@ class Agent:
                                            ((self.hooks.settings.get("ask") if self.hooks else []) or [])
                                            if re.search(rx, detail)), None)
             if why:
-                if re.search(r"\bgit\s+push\b", detail):
+                if re.search(r"\bgit\s+(?:-C\s+\S+\s+|-c\s+\S+\s+)*push\b", detail):
                     try:
                         leaks = secret_scan(self.tools.cwd)
                     except Exception as e:
@@ -2823,18 +2674,22 @@ class Agent:
             return self._ask_outward(kind, detail, "writes outside the project folder")
         if self.yolo or kind in self.allowed:
             return True, None
-        if kind == "run" and SAFE_CMD.match(detail) and not re.search(r"[>]|\brm\b|\bdel\b|&&|;|\|\|", detail):
+        if kind == "run" and auto_allow_run(detail):
             return True, None
-        prefix = "cmd:" + detail.strip().split()[0] if kind == "run" and detail.strip() else None
+        # "always allow" only remembers the whole command line (safe to re-approve verbatim); never a bare first word,
+        # which would silently permit every command that starts with it (e.g. git checkout -- . after approving git push)
+        prefix = "cmd:" + detail.strip() if kind == "run" and detail.strip() else None
         if prefix and prefix in self.allowed:
             return True, None
         what = {"run": "run this command", "code": "run this code"}.get(kind, "make this change")
-        always = (f"always allow `{prefix[4:]}` commands" if prefix else
+        always = (f"always allow this exact command" if prefix else
                   "always allow sandboxed code this session" if kind == "code" else "always allow edits this session")
         if RPC and getattr(self, "once", False):
             return False, "Not run: needs approval but ink runs headless (-p). Use auto mode or ask the user."
         if RPC:
-            ans = self.ask_ui(kind, what[0].upper() + what[1:] + "?", detail, always)
+            ans = self.ask_ui(kind, what[0].upper() + what[1:] + "?", detail, always,
+                              diff=getattr(self, "_ask_diff", "") if kind == "write" else "")
+            self._ask_diff = None
             if ans["choice"] == "always":
                 self.allowed.add(prefix if prefix else kind)
             if ans["choice"] in ("yes", "always"):
@@ -2903,12 +2758,12 @@ class Agent:
             return True, None
         return False, text
 
-    def ask_ui(self, kind, title, detail, always=""):
+    def ask_ui(self, kind, title, detail, always="", diff=""):
         """--rpc: send an `ask` and block until the UI answers (or the turn is interrupted -> no)."""
         aid = f"a{int(time.time() * 1000)}"
         self.answers = getattr(self, "answers", None) or queue.Queue()
         emit("ask", id=aid, kind=kind, title=title, detail=str(detail)[:4000], options=["yes", "always", "no"],
-             always=always)
+             always=always, **({"diff": diff[:6000]} if diff else {}))
         while True:
             try:
                 ans = self.answers.get(timeout=0.2)
@@ -2936,7 +2791,8 @@ class Agent:
             dest = BACKUP_DIR / f"{self.session_file.stem}-{len(self.undo_stack):04d}-{p.name}"
             shutil.copy2(p, dest)
             return True, str(dest)
-        except Exception:
+        except Exception as e:
+            log(f"backup of {p} failed: {e!r}")   # honest: the edit proceeds, /undo will know there is no backup
             return True, None
 
     def _record_undo(self, p, existed, backup):
@@ -3105,7 +2961,7 @@ class Agent:
             try:
                 with open(f, encoding="utf-8") as fh:
                     head = fh.read(4096)
-                if f'"cwd": {json.dumps(str(self.cwd))}' not in head:
+                if f'"cwd": {json.dumps(str(self.cwd))}'.lower() not in head.lower():
                     continue
                 d = json.loads(f.read_text("utf-8"))
             except Exception:
@@ -3131,46 +2987,72 @@ class Agent:
         return old.stem, self.session_file.stem
 
     def load_last(self, only=None):
+        """Resume the newest session belonging to this folder. A session that RAN here always wins over a
+        newer one that merely changed files here (that becomes only a fallback), so starting ink in folder B
+        can no longer auto-continue a session built in folder A. A session resumed from another folder gets
+        its changed-file paths re-based to absolute (they were saved relative to its own cwd)."""
         files = sorted(SESS_DIR.glob("*.json"), reverse=True) if SESS_DIR.exists() else []
         if only:
             files = [f for f in files if f.stem == only]
+        here = str(Path(self.cwd).resolve()).lower()
+        fallback = None
         for f in files:
             try:
                 d = json.loads(f.read_text("utf-8"))
             except Exception:
                 continue
-            if session_matches(d, self.cwd):
-                self.messages = d["messages"]
-                self.profile = d.get("profile", self.profile)
-                self.effort = d.get("effort", self.effort)
-                self.plan = d.get("plan", [])
-                self.goal, self.key_points = d.get("goal", ""), d.get("key_points", [])
-                self.requests = d.get("requests") or [m["content"] for m in self.messages
-                                                      if m["role"] == "user" and isinstance(m.get("content"), str)
-                                                      and not m["content"].startswith("[")]
-                self.changed = d.get("changed", [])
-                self.dreamed_at = d.get("dreamed_at_msgs")
-                self.plan_mode = d.get("mode", "build") == "plan"
-                self.split = d.get("split", self.split)
-                self.tools.read_paths.update(d.get("read", []))
-                self.session_file = f
-                self.ctx_used = d.get("ctx_used") or sum(len(json.dumps(m)) for m in self.messages) // 4
-                self.kv_tokens = d.get("kv_tokens") or {}
-                self.loaded_tools_sig = d.get("tools_sig")
-                self._load_undo()
-                return len([m for m in self.messages if m["role"] == "user"])
+            if str(d.get("cwd", "")).lower() == here:
+                return self._restore(f, d, d.get("cwd"))
+            if fallback is None and session_matches(d, self.cwd):
+                fallback = (f, d)
+        if only:  # /resume <id>: the user picked this session - restore it even without a folder match
+            for f in files:
+                try:
+                    return self._restore(f, json.loads(f.read_text("utf-8")), None)
+                except Exception:
+                    continue
+        if fallback:
+            f, d = fallback
+            return self._restore(f, d, d.get("cwd"))
         return 0
+
+    def _restore(self, f, d, saved_cwd):
+        self.messages = d["messages"]
+        self.profile = d.get("profile", self.profile)
+        if self.profile not in PROFILES:  # sessions saved when ink had other models (smart/fast)
+            self.profile = "qwen"
+        self.effort = d.get("effort", self.effort)
+        self.plan = d.get("plan", [])
+        self.goal, self.key_points = d.get("goal", ""), d.get("key_points", [])
+        self.requests = d.get("requests") or [m["content"] for m in self.messages
+                                              if m["role"] == "user" and isinstance(m.get("content"), str)
+                                              and not m["content"].startswith("[")]
+        self.changed = d.get("changed", [])
+        save_cwd = str(saved_cwd or d.get("cwd") or ".")
+        if str(Path(save_cwd).resolve()).lower() != str(Path(self.cwd).resolve()).lower():
+            self.changed = [str((Path(save_cwd) / c).resolve()) if not Path(c).is_absolute() else c
+                            for c in self.changed]
+        self.dreamed_at = d.get("dreamed_at_msgs")
+        self.plan_mode = d.get("mode", "build") == "plan"
+        self.split = d.get("split", self.split)
+        self.tools.read_paths.update(d.get("read", []))
+        self.session_file = f
+        self.ctx_used = d.get("ctx_used") or sum(len(json.dumps(m)) for m in self.messages) // 4
+        self.kv_tokens = d.get("kv_tokens") or {}
+        self.loaded_tools_sig = d.get("tools_sig")
+        self._load_undo()
+        return len([m for m in self.messages if m["role"] == "user"])
 
 # ---------------------------------------------------------------- REPL
 HELP = """commands:
-  /fast /smart      switch model (Ornith fast / Inkling smart); reloads the server (~20-60s)
+  /see <image>      attach an image to your next message (vision: png/jpg/webp; ink runs a single model,
+                    Qwen4 35B-A3B at ~131k ctx - /fast /smart /qwen /model all land on it)
   /effort <level>   reasoning effort: none minimal low medium high max (re-reads history once)
   /think            show/hide the model's thinking
   /auto             toggle auto-approve for edits and commands
   /plan [on|off]    toggle plan mode (read-only research + a plan, no changes); /plan show to view it
   /build            switch to build mode and execute the current plan
   /mode [plan|build] show or set the mode
-  /split [on|off]   phase-split: plan on smart (Inkling), build on fast (Ornith)
   /context          show context usage
   /compact [focus]  summarize the conversation to free context (goal, key points, your requests and plan are kept verbatim)
   /brief            show the pinned brief: goal, key points, your requests, plan
@@ -3210,11 +3092,9 @@ def read_input():
 
 def banner(ag):
     p = ag.P
-    eff = f" · effort {ag.effort}" if ag.profile == "smart" else ""
-    out(f"{ACCENT('✻')} {BOLD('ink')} {GRAY('·')} {p['title']} {GRAY(f'({ag.profile}{eff}) · {ktok(p["ctx"])} ctx · {ag.cwd}')}")
+    out(f"{ACCENT('✻')} {BOLD('ink')} {GRAY('·')} {p['title']} {GRAY(f'(effort {ag.effort}) · {ktok(p["ctx"])} ctx · {ag.cwd}')}")
     out(GRAY("  /help for commands · esc to interrupt"
              + (" · plan mode" if ag.plan_mode else "")
-             + (" · phase-split (smart→plan / fast→build)" if ag.split else "")
              + (" · auto-approve ON" if ag.yolo and not ag.plan_mode else "")))
 
 def switch(ag, key):
@@ -3245,6 +3125,7 @@ def switch(ag, key):
     else:
         threading.Thread(target=ag.warm, daemon=True).start()
         out(GRAY(f"switched to {ag.P['title']} (conversation kept; it will be re-read once)"))
+    emit("toast", text=f"switched to {ag.P['title']}", ms=4000)
     return True
 
 def handle_command(ag, cmd, arg=""):
@@ -3284,10 +3165,31 @@ def handle_command(ag, cmd, arg=""):
     elif cmd == "checks":
         AUTO_CHECKS = (arg == "on") if arg in ("on", "off") else not AUTO_CHECKS
         out(GRAY(f"automatic checks {'ON' if AUTO_CHECKS else 'off'}"))
-    elif cmd in ("fast", "smart"):
-        switch(ag, cmd)
+    elif cmd in ("fast", "smart", "qwen"):
+        switch(ag, "qwen")   # one mode now: /fast /smart /qwen all land on Qwen4 (it is already running)
     elif cmd == "model":
-        switch(ag, arg) if arg in PROFILES else out(GRAY("usage: /model fast|smart"))
+        switch(ag, arg) if arg in PROFILES else out(GRAY(f"usage: /model {'|'.join(k for k in PROFILES)}"))
+    elif cmd == "see":
+        # vision: /see <image file> attaches the picture to the user's next message (Qwen4 + mmproj)
+        if not arg:
+            out(GRAY("usage: /see <image file>  -  the image rides along with your next message"))
+        else:
+            p = Path(arg).expanduser()
+            if not p.is_absolute():
+                p = ag.cwd / p
+            if not p.is_file():
+                out(RED(f"not a file: {arg}"))
+            else:
+                import base64 as _b64
+                mime = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}.get(p.suffix.lower()[1:])
+                data = p.read_bytes()
+                if not mime or len(data) > 12 * 1024 * 1024:
+                    out(RED("unsupported image type or bigger than 12 MB (png/jpg/webp)"))
+                else:
+                    ag.pending_images = (getattr(ag, "pending_images", []) or [])[-3:] + [
+                        "data:%s;base64,%s" % (mime, _b64.b64encode(data).decode())]
+                    emit("notice", level="info", text=f"image attached ({len(ag.pending_images)}): {short(str(p), 70)}")
+                    out(GRAY(f"image attached ({len(ag.pending_images)}/4) - send your next message to use it"))
     elif cmd == "effort":
         if arg in EFFORTS:
             if arg != ag.effort:
@@ -3350,16 +3252,7 @@ def handle_command(ag, cmd, arg=""):
         else:
             out(GRAY("usage: /mode plan|build"))
     elif cmd == "split":
-        if arg in ("on", "off"):
-            ag.split = arg == "on"
-        elif arg == "":
-            ag.split = not ag.split
-        else:
-            out(GRAY("usage: /split [on|off]"))
-            return None
-        out(GRAY(f"phase-split {'ON' if ag.split else 'OFF'}: plan on smart, build on fast"))
-        if ag.split and ag.profile != ("smart" if ag.plan_mode else "fast"):
-            switch(ag, "smart" if ag.plan_mode else "fast")
+        out(GRAY("phase-split is gone: ink runs a single model (Qwen4). /plan and /build still work"))
     elif cmd == "resume":
         rows = ag.list_sessions()
         if not arg:
@@ -3535,6 +3428,7 @@ def rpc_main(ag, first_prompt=None):
     threading.Thread(target=reader, daemon=True).start()
     emit("hello", version=1, model=ag.P["title"], profile=ag.profile, effort=ag.effort, ctx=ag.P["ctx"],
          cwd=str(ag.cwd), mode=ag.mode_name(), session=ag.session_file.stem,
+         statusline=str(_cfg("statusline", "")),
          resumed=sum(1 for m in ag.messages if m["role"] == "user" and not str(m.get("content", "")).startswith("[")),
          commands=command_list(),
          tips=["Just describe what you want - ink plans, edits, runs checks and reviews by itself",
@@ -3547,7 +3441,7 @@ def rpc_main(ag, first_prompt=None):
         try:
             m = q.get(timeout=5)
         except queue.Empty:
-            if time.time() - last > 90:
+            if time.time() - last > DREAM_IDLE_S:   # 3 min of real idle, not 90s of reading output
                 idle_dream(ag)
             continue
         last = time.time()
@@ -3650,13 +3544,27 @@ def session_matches(d, cwd):
     return False
 
 def recent_session(cwd):
-    """True if this dir has a session saved within auto_continue_hours."""
+    """True if this dir has a session saved within auto_continue_hours. Cheap first: a session's own cwd sits
+    in the first 4KB of the file, so only heads that match (plus the newest few for sessions that built this
+    dir from elsewhere, found via their changed-files list) get parsed in full."""
     hours = float(_cfg("auto_continue_hours", 12))
     if hours <= 0 or not SESS_DIR.exists():
         return False
+    want_cwd = f'"cwd": {json.dumps(str(Path(cwd).resolve()))}'
+    parsed_others = 0
     for f in sorted(SESS_DIR.glob("*.json"), reverse=True)[:40]:
         if time.time() - f.stat().st_mtime > hours * 3600:
             continue
+        try:
+            with open(f, encoding="utf-8") as fh:
+                head = fh.read(4096)
+        except Exception:
+            continue
+        local = want_cwd in head
+        if not local:
+            parsed_others += 1
+            if parsed_others > 5:   # deeper in the list the changed-files heuristic is not worth full parses
+                continue
         try:
             if session_matches(json.loads(f.read_text("utf-8")), cwd):
                 return True
@@ -3665,16 +3573,15 @@ def recent_session(cwd):
     return False
 
 def main():
-    ap = argparse.ArgumentParser(prog="ink", description="local coding agent (Inkling 2 Mini / Ornith on llama.cpp)")
+    ap = argparse.ArgumentParser(prog="ink", description="local coding agent (single model: Qwen4 35B-A3B on llama.cpp)")
     ap.add_argument("prompt", nargs="*", help="start with this prompt")
     ap.add_argument("-p", "--print", dest="once", help="run one prompt non-interactively and exit")
-    ap.add_argument("--fast", action="store_true", help="use Ornith (fast: ~25x faster prefill, 16/20 eval)")
-    ap.add_argument("--smart", action="store_true", help="use Inkling (smart: 20/20 eval) - default unless config sets default_model")
+    ap.add_argument("--fast", "--smart", action="store_true", help=argparse.SUPPRESS)  # legacy flags, one mode now
     ap.add_argument("--effort", choices=EFFORTS, help="reasoning effort")
     ap.add_argument("--yolo", "--auto", action="store_true", default=True, help="auto-approve edits and commands (default)")
     ap.add_argument("--safe", dest="yolo", action="store_false", help="ask before edits and commands")
     ap.add_argument("--plan", action="store_true", help="start in plan mode (research and plan only, no changes)")
-    ap.add_argument("--split", action="store_true", help="phase-split: start planning on smart (Inkling); /build reloads fast (Ornith) to execute")
+    ap.add_argument("--split", action="store_true", help=argparse.SUPPRESS)  # phase-split removed: single model
     ap.add_argument("-c", "--continue", dest="cont", action="store_true", help="continue the last session in this dir")
     ap.add_argument("--new", action="store_true", help="start a new conversation (by default a session from the last "
                     "auto_continue_hours (12) in this dir is continued automatically)")
@@ -3690,14 +3597,12 @@ def main():
         RPC = RpcIO()
     if a.dream:
         from dream import dream
-        d = json.loads(Path(a.dream).read_text("utf-8"))
-        key = d.get("profile", "smart") if d.get("profile") in PROFILES else "smart"
-        if not health(PROFILES[key]["port"]):  # server was stopped: try again after the next session
+        if not health(PROFILES["qwen"]["port"]):  # server was stopped: try again after the next session
             return
-        kw = {"reasoning_effort": "low"} if key == "smart" else {"enable_thinking": False}
+        kw = {"reasoning_effort": "low"}
         DREAM_PID.write_text(str(os.getpid()))
         try:
-            dream(a.dream, PROFILES[key]["port"], kw, MEMORY_DIR, RECALL_DB, log)
+            dream(a.dream, PROFILES["qwen"]["port"], kw, MEMORY_DIR, RECALL_DB, log)
         except Exception as e:
             log(f"dream {a.dream} failed: {e!r}")
         finally:
@@ -3709,30 +3614,18 @@ def main():
                 kill(pid)
         out("stopped")
         return
-    model = "fast" if a.fast else ("smart" if a.smart else str(_cfg("default_model", "smart")))
+    model = str(_cfg("default_model", "qwen"))
     if model not in PROFILES:
-        model = "smart"
-    split = a.split or bool(_cfg("split_models", False))
-    if split and not a.cont:
-        a.plan = True  # phase-split starts by planning on smart; /build reloads fast to execute
-    if split:
-        model = "smart" if a.plan else "fast"
-    ag = Agent(model, a.effort, a.yolo, not a.hide_thinking, a.plan, split)
+        model = "qwen"
+    ag = Agent(model, a.effort, a.yolo, not a.hide_thinking, a.plan, False)
     ag.once = bool(a.once)
     n = 0
     if not a.cont and not a.new and not a.once and recent_session(ag.cwd):
         a.cont = True  # pick up where you left off: the saved KV cache makes this instant
     if a.cont:
-        n = ag.load_last()  # restores profile/effort/plan/mode before we pick which server to start
-        if n:
-            if ag.split:
-                ag.profile = "smart" if (ag.plan_mode or a.plan) else "fast"  # match the (restored or requested) phase
-            if a.fast:
-                ag.profile = "fast"
-            elif a.smart:
-                ag.profile = "smart"
-            if a.effort:
-                ag.effort = a.effort
+        n = ag.load_last()  # restores effort/plan/mode before we pick which server to start
+        if n and a.effort:
+            ag.effort = a.effort
     if not ensure_server(ag.profile):
         sys.exit(1)
     restored = False

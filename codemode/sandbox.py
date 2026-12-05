@@ -21,6 +21,7 @@ OUT_CHARS = 6000
 
 _vault = None
 _proxy = None
+_token = None
 _lock = threading.Lock()
 
 
@@ -37,12 +38,20 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         from servers import _mcp
+        global _token
+        if _token and not self.path.lstrip("/").startswith(_token):
+            # no token -> nobody (any local process or any web page in the browser) may fire real MCP tools
+            self.send_response(403)
+            self.end_headers()
+            return
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
             args = vault().unmask(req.get("args") or {})
-            body = {"result": vault().mask(_mcp.call(req["server"], req["tool"], args))}
+            project = str(req.get("project") or "")
+            env = dict(os.environ, INK_PROJECT=project) if project else None
+            body = {"result": vault().mask(_mcp.call(req["server"], req["tool"], args, env=env))}
         except Exception as e:
-            body = {"error": vault().mask_text(f"{type(e).__name__}: {e}")}
+            body = {"error": vault().mask_message(f"{type(e).__name__}: {e}")}
         data = json.dumps(body).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -52,16 +61,18 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def proxy_url(project: str) -> str:
-    global _proxy
+    """The proxy URL carries a one-per-process random token in the path; the host process environment is
+    never mutated (the project reaches stdio servers per-request instead, see do_POST / servers._mcp.call)."""
+    global _proxy, _token
     with _lock:
         if _proxy is None:
+            import secrets
             if str(APP) not in sys.path:
                 sys.path.insert(0, str(APP))
-            os.environ.pop("INK_MCP_PROXY", None)
-            os.environ["INK_PROJECT"] = str(project)  # stdio servers started by the proxy inherit it
             _proxy = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+            _token = secrets.token_urlsafe(24)
             threading.Thread(target=_proxy.serve_forever, daemon=True).start()
-        return f"http://127.0.0.1:{_proxy.server_address[1]}/"
+        return f"http://127.0.0.1:{_proxy.server_address[1]}/{_token}/"
 
 
 def run_code(code: str, project: str, timeout: int = 120, stop: threading.Event | None = None) -> tuple[str, str]:
@@ -96,7 +107,7 @@ def run_code(code: str, project: str, timeout: int = 120, stop: threading.Event 
     script.unlink(missing_ok=True)
     text = (chunks[0] if chunks else b"").decode("utf-8", "replace").replace("\r\n", "\n").rstrip()
     text = text.replace(f'File "{script}"', 'File "<code>"')
-    text = vault().mask_text(text)
+    text = vault().mask_message(text)   # script stdout can echo names and unmasked tool args in errors
     if len(text) > OUT_CHARS:
         text = text[: OUT_CHARS // 3] + f"\n… [{len(text) - OUT_CHARS} chars cut: filter in code, print less] …\n" + \
                text[-(OUT_CHARS - OUT_CHARS // 3):]

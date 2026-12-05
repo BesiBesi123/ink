@@ -1,16 +1,15 @@
 # ink
 
 A local coding agent for your terminal that runs entirely on your own PC - built for a normal gaming GPU
-(developed on an **RTX 4060 8 GB + 32 GB RAM**). No cloud, no API keys, no Claude/OpenAI: two open models on a
+(developed on an **RTX 4060 8 GB + 32 GB RAM**). No cloud, no API keys, no Claude/OpenAI: one open model on a
 patched llama.cpp, wrapped in a harness that does the hard parts a small model can't do alone.
 
 | Model (on an RTX 4060 8 GB, Ryzen 7 5700X3D, 32 GB DDR4) | Role | Reads | Writes | Context |
 |---|---|---|---|---|
-| **Ornith 1.5 35B-A3B** APEX-I MiniPlus | fast, default | ~1,240 tok/s | ~36 tok/s | 128k |
-| **Inkling 2 Mini** APEX-I MiniPlus | smart | ~330 tok/s | ~30 tok/s | 32k |
+| **Qwen4 35B-A3B** UD-IQ4_XS | the one model | ~530 tok/s | ~25-33 tok/s | 131k |
 
-`/smart` and `/fast` switch models; the conversation is kept. Inkling's reading speed comes from ink's llama.cpp
-patch (it was ~45-75 tok/s on stock llama.cpp with partial GPU offload).
+One model, one mode (Inkling and Ornith were retired 2026-12-05): `/fast`, `/smart`, `/qwen` and `/model` all
+land on it (kept for old muscle memory). Ink has vision (mmproj), thinking, tool use.
 
 ## Install (Windows + NVIDIA)
 
@@ -25,12 +24,11 @@ The installer checks your GPU, RAM, Python 3.11+ and Node 20+ (offers to install
 | What | Where | Size |
 |---|---|---|
 | ink's llama.cpp build (upstream + patches, CUDA 12.4) | `~/.ink/bin/llama` | ~0.6 GB |
-| Ornith 1.5 35B-A3B APEX-I MiniPlus (fast model) | `~/.ink/models` | 15.2 GB |
-| Inkling 2 Mini APEX-I MiniPlus (smart model) | `~/.ink/models` | 13.0 GB |
+| Qwen4 35B-A3B UD-IQ4_XS (2 shards + mmproj) | `~/.ink/models` | ~30 GB |
 | terminal UI packages | `tui/node_modules` | small |
 
 and puts an `ink` command on your PATH. Downloads resume if interrupted - just run the installer again.
-`-Models fast` installs only Ornith. Then, in any project folder:
+Then, in any project folder:
 
 ```
 ink
@@ -68,8 +66,14 @@ Live trace of every session in `~/.ink/trace/` (`python ink_watch.py` prints a d
 ## llama.cpp
 
 Release builds come from `.github/workflows/build-llama.yml`: upstream llama.cpp at `llama/LLAMA_COMMIT` plus the
-patches in `llama/patches` (see `llama/README.md` - the main one fixes prompt processing for Inkling's looped layers
-on 8 GB cards, llama.cpp issue #32910).
+patches in `llama/patches` (see `llama/README.md` - the main one fixes prompt processing for looped-layer MoE
+models on 8 GB cards, llama.cpp issue #32910).
+
+## Tests
+
+```
+python -m pytest tests/ -q     # 122 tests: safety gating, core logic, hooks, checkpoints
+```
 
 ## Configuration
 

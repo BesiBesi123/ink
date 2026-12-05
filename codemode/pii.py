@@ -1,7 +1,9 @@
 """Mask personal data (emails, phone numbers, names) as [EMAIL_1]/[PHONE_1]/[NAME_1] before it reaches the model.
 
-The placeholder -> value map lives in ~/.ink/pii.json, outside the sandbox, so code the model writes can never
-read it. Placeholders are mapped back to real values only when they are sent to a tool (see sandbox.Proxy).
+The placeholder -> value map lives in ~/.ink/pii.json. MASKING IS BEST EFFORT by design: code the model writes
+runs with the user's own filesystem access and CAN read that file - nothing enforces isolation today (a real
+sandbox is future work; see the roadmap). Defense in depth: the runner and the proxy mask every string on the
+way out, and mask_message() also re-covers name tokens in error text and script output.
 """
 import json
 import re
@@ -53,6 +55,16 @@ class Vault:
     def mask_text(self, s: str) -> str:
         s = EMAIL.sub(lambda m: self._token("EMAIL", m.group(0)), s)
         return PHONE.sub(lambda m: self._token("PHONE", m.group(0)) if _phone_ok(m.group(0)) else m.group(0), s)
+
+    def mask_message(self, s: str) -> str:
+        """For free-form strings (errors, script output): regex masking plus every known NAME value re-covered
+        wherever it appears - exception text can echo the unmasked args a tool was called with."""
+        s = self.mask_text(s)
+        with self.lock:
+            for tok, val in self.by_token.items():
+                if tok.startswith("[NAME_") and len(val) >= 4 and val in s:
+                    s = s.replace(val, tok)
+        return s
 
     def mask(self, obj, key: str = ""):
         """Mask a tool result: strings, and dicts/lists of them. Values under name-like keys become [NAME_n]."""

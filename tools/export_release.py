@@ -8,10 +8,11 @@ SRC = Path(__file__).resolve().parent.parent
 DST = Path(sys.argv[1]) if len(sys.argv) > 1 else SRC.parent / "ink-release"
 
 INCLUDE = [
-    "ink.py", "agents.py", "checkpoints.py", "checks.py", "compress_server.py", "dream.py", "hooks.py",
-    "ink_telegram.py", "ink_watch.py", "jobs.py", "lsp_lite.py", "notify.py", "playtest.mjs", "playtest.py",
-    "recall.py", "repomap.py", "safety.py", "PROTOCOL.md", "README.md", "models.json", "install.ps1",
-    "codemode", "servers", "guides", "templates", "tools", "skills/project_hotspots", "tui",
+    "ink.py", "inkbase.py", "inkpolicy.py", "agents.py", "checkpoints.py", "checks.py", "compress_server.py",
+    "dream.py", "hooks.py", "ink_telegram.py", "ink_watch.py", "jobs.py", "lsp_lite.py", "notify.py",
+    "playtest.mjs", "playtest.py", "recall.py", "repomap.py", "safety.py", "PROTOCOL.md", "README.md",
+    "models.json", "install.ps1", "codemode", "servers", "guides", "templates", "tools", "skills/project_hotspots",
+    "tui",
 ]
 SKIP_DIRS = {"node_modules", "__pycache__", ".venv-compress", "sandbox"}
 SKIP_FILES = {".pyc", ".log"}

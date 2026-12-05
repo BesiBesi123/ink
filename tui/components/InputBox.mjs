@@ -58,6 +58,16 @@ export function StatusLine({ snap, t, width }) {
 
   const sep = chalk.hex(t.faint)(' · ');
   let right = parts.join(sep);
+  const tpl = hello?.statusline;
+  if (tpl) {
+    const f = {
+      model, profile: hello?.profile || '', effort,
+      mode, branch: stats.branch || '',
+      ctx, ctx_pct: ctx ? Math.round(((Number(stats.ctx_used) || 0) / ctx) * 100) : 0,
+      tps: stats.tps ? Number(stats.tps).toFixed(1) : '', jobs: stats.jobs || '',
+    };
+    right = String(tpl).replace(/\{(\w+)\}/g, (_, k) => String(f[k] ?? '')).replace(/\s*·\s*(·\s*)+/, ' · ');
+  }
   const room = width - 2 - stringWidth(left) - 2;
   while (parts.length > 1 && stringWidth(right) > room) {
     // drop the least important bits first: branch, tps, effort

@@ -3,14 +3,18 @@
 Each session is split into exchanges (a user request plus what the agent did and said), so a hit brings back
 one coherent piece of work. Sessions are re-indexed on every save; memory notes on every search.
 """
-import json, re, sqlite3
+import json, re, sqlite3, sys
 from pathlib import Path
 
 CHUNK_CHARS = 1500
 
 
 def _db(path):
-    c = sqlite3.connect(str(path))
+    c = sqlite3.connect(str(path), timeout=10)
+    # WAL + a real busy timeout: several writers share this db (live sessions, the detached dream), and
+    # rollback-journal mode turns that contention into "database is locked" errors
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA busy_timeout=10000")
     c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(text, source UNINDEXED, cwd UNINDEXED, "
               "ts UNINDEXED, kind UNINDEXED, tokenize='porter unicode61')")
     return c
@@ -21,11 +25,20 @@ def _short(s, n):
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+def _text(content):
+    """Message content to text - the vision feature stores lists of {type,text}/{type,image_url} parts."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(p.get("text", "") for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
+    return ""
+
+
 def exchanges(messages):
     """Group a session's messages into exchanges: one per real user request."""
     out, cur = [], []
     for m in messages:
-        role, content = m.get("role"), m.get("content") or ""
+        role, content = m.get("role"), _text(m.get("content"))
         if role == "system":
             continue
         if role == "user" and not content.startswith("[harness]"):
@@ -55,8 +68,9 @@ def index_session(db_path, session_file, data):
             c.executemany("INSERT INTO chunks (text, source, cwd, ts, kind) VALUES (?, ?, ?, ?, 'session')",
                           [(t, src, data.get("cwd", ""), ts) for t in exchanges(data.get("messages", []))])
         c.close()
-    except Exception:
-        pass
+    except Exception as e:
+        # a silently dropped session disappears from recall without a trace - make the failure visible
+        print(f"recall: could not index {src}: {e!r}", file=sys.stderr)
 
 
 def index_memory(db_path, memory_dir):

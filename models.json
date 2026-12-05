@@ -1,19 +1,26 @@
 {
-  "_comment": "Models install.ps1 downloads into ~/.ink/models. role: fast = Ornith (default, coding), smart = Inkling (harder reasoning), draft = speculative-decoding head for the smart model.",
+  "_comment": "Models install.ps1 downloads into ~/.ink/models. ink runs a single model since 2026-12-05: Qwen4 35B-A3B (Unsloth UD-IQ4_XS shards + the ggml-org mmproj for vision). Each entry = one file.",
   "models": [
     {
-      "name": "ornith",
-      "role": "fast",
-      "file": "Ornith-1.5-35B-A3B.APEX-I-MiniPlus-V2.1.gguf",
-      "url": "https://huggingface.co/IsValorum/Ornith-1.5-35B-A3B-APEX-I-MiniPlus-V2.1-GGUF/resolve/main/Ornith-1.5-35B-A3B.APEX-I-MiniPlus-V2.1.gguf",
-      "size": 15230814848
+      "name": "qwen4-part1",
+      "role": "single",
+      "file": "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+      "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+      "size": 22011707392
     },
     {
-      "name": "inkling",
-      "role": "smart",
-      "file": "Inkling-2-Mini-APEX-I-MiniPlus-V2.1.gguf",
-      "url": "https://huggingface.co/IsValorum/Inkling-2-Mini-APEX-I-MiniPlus-V2.1-GGUF/resolve/main/Inkling-2-Mini-APEX-I-MiniPlus-V2.1.gguf",
-      "size": 12977516064
+      "name": "qwen4-part2",
+      "role": "single",
+      "file": "Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+      "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+      "size": 12348030976
+    },
+    {
+      "name": "qwen4-vision",
+      "role": "single",
+      "file": "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+      "url": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+      "size": 643825664
     }
   ]
 }

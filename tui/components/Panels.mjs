@@ -1,6 +1,7 @@
 // Plan panel, permission box, command palette / completions, queued prompts.
 import chalk from 'chalk';
 import { h, Box, Text, clean } from './h.mjs';
+import { diffLines, diffHeader } from './Diff.mjs';
 
 const MAX_STEPS = 10;
 
@@ -41,11 +42,15 @@ export function AskBox({ ask, t, width }) {
   let lines = detail ? detail.split('\n') : [];
   const more = lines.length - 16;
   if (more > 0) lines = lines.slice(0, 16);
+  const diff = String(ask.diff ?? '');
   return h(Box, { borderStyle: 'round', borderColor: t.warn, flexDirection: 'column', paddingX: 1, marginTop: 1, width: Math.min(width, 120) },
     h(Text, { bold: true, color: t.warn }, clean(ask.title)),
     lines.length ? h(Box, { flexDirection: 'column', paddingLeft: 2, marginTop: 1 },
       h(Text, null, lines.join('\n')),
       more > 0 ? h(Text, { color: t.dim }, `… ${more} more lines`) : null) : null,
+    diff ? h(Box, { flexDirection: 'column', paddingLeft: 2, marginTop: 1 },
+      h(Text, { color: t.dim }, '  ⎿  ' + chalk.bold('the change you are approving:')),
+      h(Text, null, diffLines({ diff }, t, Math.min(width, 120) - 6).join('\n'))) : null,
     h(Box, { marginTop: 1 }, h(Text, null, 'Do you want to proceed?')),
     ...ask.options.map((o, i) => {
       const sel = i === ask.sel;

@@ -8,7 +8,7 @@ import re, subprocess
 from pathlib import Path
 
 OUTWARD = [
-    (r"\bgit\s+push\b", "pushes to a remote"),
+    (r"\bgit\s+(?:-C\s+\S+\s+|-c\s+\S+\s+)*push\b", "pushes to a remote"),
     (r"\bgit\s+(remote\s+(add|set-url)|reset\s+--hard\s+origin)", "changes git remotes"),
     (r"\bgh\s+(repo\s+(create|delete|edit|rename)|pr\s+(create|merge|close)|release\s+create|secret\s+set|workflow\s+run|api\s+-X\s*(POST|PUT|PATCH|DELETE))", "changes GitHub"),
     (r"\b(npm|pnpm|yarn)\s+publish\b", "publishes a package"),
@@ -17,6 +17,8 @@ OUTWARD = [
     (r"\bcast\s+send\b", "sends a transaction"),
     (r"\b(render|vercel|netlify|flyctl|fly|railway|wrangler|firebase)\s+(deploy|up|publish|launch)\b", "deploys"),
     (r"\bcurl\b[^\n]*-X\s*(POST|PUT|PATCH|DELETE)[^\n]*https?://(?!127\.0\.0\.1|localhost)", "writes to a remote API"),
+    (r"\bcurl\b[^\n]*(?:-d\s|--data(?:-raw|-binary|-urlencode)?\s|--form\b|--upload(?:-file)?\s)[^\n]*https?://(?!127\.0\.0\.1|localhost)", "writes to a remote API"),
+    (r"\bcurl\b[^\n]*https?://(?!127\.0\.0\.1|localhost)[^\n]*(?:-d\s|--data(?:-raw|-binary|-urlencode)?\s|--form\b|--upload(?:-file)?\s)", "writes to a remote API"),
     (r"\b(docker\s+push|twine\s+upload)\b", "publishes"),
     (r"\b(npm|pnpm|yarn|pip|pip3|cargo)\s+(install|add|i)\s+-g\b", "installs globally"),
 ]

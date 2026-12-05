@@ -58,9 +58,9 @@ const t0 = Date.now();
 await run([{ until: 'hello', timeout: 5000 }, { wait: 150 }]);
 check('first paint < 1s (hello rendered)', Date.now() - t0 < 1000, `${Date.now() - t0}ms`);
 snaps.welcome = await screen();
-check('welcome box', /✻ ink/.test(snaps.welcome) && /Inkling/.test(snaps.welcome) && /Tips for getting started/.test(snaps.welcome));
+check('welcome box', /✻ ink/.test(snaps.welcome) && /Qwen4 35B-A3B/.test(snaps.welcome) && /Tips for getting started/.test(snaps.welcome));
 check('placeholder', snaps.welcome.includes('ry "fix the failing test"'));
-check('status line', /auto mode \(shift\+tab to cycle\)/.test(snaps.welcome) && /ctx ▓*░* \d+% of 244k/.test(snaps.welcome) && /⎇ main/.test(snaps.welcome));
+check('status line', /auto mode \(shift\+tab to cycle\)/.test(snaps.welcome) && /ctx ▓*░* \d+% of 131k/.test(snaps.welcome) && /⎇ main/.test(snaps.welcome));
 
 // command palette
 await run([{ type: '/co' }, { wait: 80 }]);

@@ -262,12 +262,14 @@ export class Controller {
   ev_check(ev) { this.push({ kind: 'check', name: ev.name, ok: !!ev.ok, summary: ev.summary || '' }); }
   ev_notice(ev) { this.push({ kind: 'notice', level: ev.level || 'info', text: String(ev.text ?? '') }); }
   ev_output(ev) { this.push({ kind: 'output', text: String(ev.text ?? '') }); }
+  ev_toast(ev) { this.setFlash(String(ev.text ?? ''), Number(ev.ms) || 5000); }
 
   ev_ask(ev) {
     this.flushThinking();
     this.flushAnswer();
     const options = Array.isArray(ev.options) && ev.options.length ? ev.options : ['yes', 'always', 'no'];
-    this.ask = { id: ev.id, kind: ev.kind, title: ev.title || 'Permission required', detail: String(ev.detail ?? ''), options, sel: 0, typing: false, editor: new Editor() };
+    this.ask = { id: ev.id, kind: ev.kind, title: ev.title || 'Permission required', detail: String(ev.detail ?? ''),
+      diff: String(ev.diff ?? ''), options, sel: 0, typing: false, editor: new Editor() };
   }
 
   ev_stats(ev) {

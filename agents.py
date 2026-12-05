@@ -202,66 +202,56 @@ def _slots(port):
         return 1
 
 
-_SLOT_LOCK = threading.Lock()
-_SLOTS_BUSY = set()          # spare server slots (1..n-1) held by running subagents
-_SHARED_SLOT = threading.Lock()  # one-slot servers: subagents borrow slot 0 one at a time (save/restore main KV)
-
-
 class LocalSlot:
     """Context manager: a slot for a subagent that leaves the main conversation's KV cache intact.
-    With spare server slots (llama-server -np N) each concurrent subagent gets its own; otherwise they take turns
-    on slot 0, saving and restoring the main conversation's KV around each one."""
-    def __init__(self, port, main_kv_name, log=lambda m: None):
-        self.port, self.kv, self.log = port, main_kv_name, log
-        self.slot, self.saved, self.shared = 0, False, False
+    prefer >= 1: use the pre-assigned agent slot (servers started with -np N) without touching the main
+    conversation's cache. With allow_fallback=False (parallel runs), a missing slot raises instead of
+    silently falling back to concurrent save/restore of slot 0 into one shared .main file."""
+    def __init__(self, port, main_kv_name, log=lambda m: None, prefer=0, allow_fallback=True):
+        self.port, self.kv, self.log, self.prefer = port, main_kv_name, log, prefer
+        self.allow_fallback, self.slot, self.saved = allow_fallback, 0, False
 
     def __enter__(self):
         n = _slots(self.port)
-        with _SLOT_LOCK:
-            free = [i for i in range(1, n) if i not in _SLOTS_BUSY]
-            if free:
-                self.slot = free[0]
-                _SLOTS_BUSY.add(self.slot)
-                return self
-        _SHARED_SLOT.acquire()
-        self.shared = True
-        try:
-            st, _ = _post(self.port, "/slots/0?action=save", {"filename": self.kv}, timeout=300)
-            self.saved = st == 200
-        except Exception as e:
-            self.log(f"subagent: main KV save failed {e!r}")
+        if n > max(1, self.prefer):
+            self.slot = max(1, self.prefer)
+        elif not self.allow_fallback and self.prefer:
+            raise RuntimeError(f"server lost its extra slots (has {n}) - rerun this agent")
+        else:
+            try:
+                st, _ = _post(self.port, "/slots/0?action=save", {"filename": self.kv}, timeout=300)
+                self.saved = st == 200
+            except Exception as e:
+                self.log(f"subagent: main KV save failed {e!r}")
         return self
 
     def __exit__(self, *a):
-        if self.shared:
+        if self.saved:
             try:
-                if self.saved:
-                    _post(self.port, "/slots/0?action=restore", {"filename": self.kv}, timeout=300)
+                _post(self.port, "/slots/0?action=restore", {"filename": self.kv}, timeout=300)
             except Exception as e:
                 self.log(f"subagent: main KV restore failed {e!r}")
-            finally:
-                _SHARED_SLOT.release()
-        else:
-            with _SLOT_LOCK:
-                _SLOTS_BUSY.discard(self.slot)
         return False
 
 
-def spare_slots(port):
-    """How many subagents can run at the same time on this server (at least 1: they take turns)."""
-    return max(1, _slots(port) - 1)
-
-
 # ---------------------------------------------------------------- the subagent loop
+# The server answers HTTP 500 "Failed to parse tool call arguments as JSON" when the model's own tool-call
+# arguments break JSON (observed with qwen4 on long argument lines). Without a repair attempt that error kills
+# the whole agent run and all its gathered work.
+TOOLCALL_JSON_ERR = re.compile(r"failed to parse tool call arguments", re.I)
+TOOLCALL_RETRY = ("The server refused your last step: the tool_call arguments were not valid JSON (often one "
+                  "over-long line). Re-emit that step now: same intent, clean short valid JSON arguments.")
+
+
 class Subagent:
     """run() -> report text. `host` is the ink Agent (for its tools, port, kwargs, printing and permissions)."""
     MAX_STEPS = 30
     MAX_CTX_CHARS = 90000  # ~22k tokens: the subagent wraps up beyond this
 
-    def __init__(self, host, spec, router=None, tools=None):
+    def __init__(self, host, spec, router=None, tools_inst=None):
         self.host, self.spec = host, spec
         self.router = router
-        self.tools_state = tools  # this subagent's own read/dedup state (concurrent subagents never share one)
+        self.tools_inst = tools_inst  # parallel runs get their own Tools (no shared dedup state)
 
     def _tools(self):
         allowed = set(self.spec["tools"])
@@ -296,13 +286,26 @@ class Subagent:
         m = j["choices"][0]["message"]
         return {k: v for k, v in m.items() if k in ("role", "content", "tool_calls", "reasoning_content")}, "local"
 
-    def run(self, task, context=""):
+    def _step(self, where, messages, tools_now, think=True):
+        """One model call, with one repair attempt when the server rejects the model's tool-call args as
+        invalid JSON. Only a second failure propagates (fail the run, as before)."""
+        try:
+            return self._call(where, messages, tools_now, think)
+        except RuntimeError as e:
+            if not TOOLCALL_JSON_ERR.search(str(e)):
+                raise
+            messages.append({"role": "user", "content": TOOLCALL_RETRY})
+            return self._call(where, messages, tools_now, think)
+
+    def run(self, task, context="", slot_prefer=0):
         where = self._where()
         tools = self._tools()
         messages = [{"role": "system", "content": self.spec["prompt"] + f"\n\nWorking directory: {self.host.tools.cwd}"},
                     {"role": "user", "content": task + (f"\n\nContext:\n{context}" if context else "")}]
         self.host.say(f"{self.spec['name']} agent ({where}) started")
-        guard = LocalSlot(self.host.P["port"], self.host.kv_name() + ".main", self.host.log) if where == "local" else None
+        guard = (LocalSlot(self.host.P["port"], self.host.kv_name() + ".main", self.host.log,
+                           prefer=slot_prefer, allow_fallback=not slot_prefer)
+                 if where == "local" else None)
         self.slot = 0
         t0 = time.time()
         try:
@@ -319,7 +322,7 @@ class Subagent:
                     tools_now = []
                 else:
                     tools_now = tools
-                msg, who = self._call(where, messages, tools_now)
+                msg, who = self._step(where, messages, tools_now)
                 messages.append(msg)
                 calls = msg.get("tool_calls") or []
                 if not calls:
@@ -341,7 +344,7 @@ class Subagent:
                     if name not in self.spec["tools"]:
                         res = f"Error: tool {name} is not available to this agent."
                     else:
-                        res = self.host.sub_tool(tc, self.spec["name"], self.tools_state)
+                        res = self.host.sub_tool(tc, self.spec["name"], tools_inst=self.tools_inst)
                     messages.append({"role": "tool", "tool_call_id": tc.get("id") or name, "content": res[:12000]})
             return "(the subagent ran out of steps)"
         except Exception as e:
@@ -359,7 +362,52 @@ AGENT_SCHEMA_DESC = ("Delegate a self-contained job to a subagent with a fresh c
 
 def agent_schema(agents):
     kinds = "; ".join(f"{k} = {v['description']}" for k, v in agents.items())
-    return {"type": "function", "function": {"name": "agent", "description": AGENT_SCHEMA_DESC.format(kinds=kinds),
+    return {"type": "function", "function": {"name": "agent", "description": AGENT_SCHEMA_DESC.format(kinds=kinds)
+            + " For independent read-only investigations, run 2-3 agents at once: give `also` a list of {kind, task}.",
             "parameters": {"type": "object", "properties": {
-                "kind": {"type": "string", "enum": list(agents)}, "task": {"type": "string"}},
+                "kind": {"type": "string", "enum": list(agents)}, "task": {"type": "string"},
+                "also": {"type": "array", "description": "extra agents to run at the same time (parallel, one server "
+                         "slot each; read-only agents only). Example: [{\"kind\": \"explore\", \"task\": \"...\"}]",
+                         "items": {"type": "object", "properties": {
+                             "kind": {"type": "string", "enum": list(agents)}, "task": {"type": "string"}},
+                             "required": ["kind", "task"]}}},
                 "required": ["kind", "task"]}}}
+
+
+# tools that are safe to run from parallel agents (no shared mutable state: no `run`, no writes)
+PARALLEL_SAFE = set(READ_TOOLS) | {"web", "recall", "playtest"}
+
+
+def run_parallel(host, jobs):
+    """jobs: [(kind, task, context)] -> list of reports, or None if parallel is not possible here
+    (needs 1 free server slot per agent besides slot 0, and every agent read-only). Returns None when
+    the caller should fall back to sequential; a list with a leading "Subagent failed" entry on errors."""
+    if len(jobs) < 2:
+        return None
+    specs = [load_agents(host.tools.cwd).get(k) for k, _, _ in jobs]
+    if any(s is None for s in specs):
+        return None
+    if not all(set(s["tools"]) <= PARALLEL_SAFE for s in specs):
+        log = getattr(host, "log", lambda m: None)
+        log("parallel agents need read-only agent specs; running sequentially")
+        return None
+    n_slots = _slots(host.P["port"])
+    if n_slots < len(jobs) + 1:
+        return None
+    host.say(f"{len(jobs)} agents in parallel on {n_slots - 1} free slots")
+    from concurrent.futures import ThreadPoolExecutor
+    tools_insts = [host.new_sub_tools() for _ in jobs]  # per-worker read/dedup state; no sharing
+
+    def one(i):
+        kind, task, ctx = jobs[i]
+        try:
+            sg = Subagent(host, specs[i], getattr(host, "router", None), tools_inst=tools_insts[i])
+            return sg.run(task, ctx, slot_prefer=i + 1)  # slots 1..n-1; slot 0 idles with the main conversation
+        except Exception as e:
+            return f"Subagent failed: {e!r}"
+
+    try:
+        with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
+            return list(ex.map(one, range(len(jobs))))
+    finally:
+        pass

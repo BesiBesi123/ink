@@ -1,14 +1,14 @@
-<#
+﻿<#
   ink installer (Windows, NVIDIA GPU).
   Sets up everything ink needs, the same way it runs on the author's PC:
     - ink's llama.cpp build (upstream + patches, see llama/README.md) -> ~/.ink/bin/llama
     - the models from models.json                                     -> ~/.ink/models   (resumable downloads)
     - the terminal UI (npm packages)                                  -> tui/node_modules
     - an `ink` command on your PATH                                   -> ~/.ink/bin/ink.cmd
-  usage:  powershell -ExecutionPolicy Bypass -File install.ps1 [-Models all|fast|smart|none] [-Repo owner/name]
+  usage:  powershell -ExecutionPolicy Bypass -File install.ps1 [-Models all|none] [-Repo owner/name]
 #>
 param(
-  [ValidateSet("all", "fast", "smart", "none")] [string]$Models = "all",
+  [ValidateSet("all", "none")] [string]$Models = "all",
   [string]$Repo = "BesiBesi123/ink",
   [switch]$Yes,
   [switch]$NoPath
@@ -93,7 +93,7 @@ Head "Models"
 New-Item -ItemType Directory -Force $ModelDir | Out-Null
 $manifest = Get-Content (Join-Path $App "models.json") -Raw | ConvertFrom-Json
 $want = $manifest.models | Where-Object {
-  $Models -eq "all" -or ($Models -eq "fast" -and $_.role -eq "fast") -or ($Models -eq "smart" -and $_.role -in @("smart", "draft"))
+  $Models -eq "all"
 }
 if ($Models -eq "none") { $want = @() }
 $need = 0

@@ -283,6 +283,8 @@ def run_checks(root, shell_argv, timeout=300, only=None, stop=None, changed=None
             rc, out = r.returncode, re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", r.stdout + r.stderr)
         except subprocess.TimeoutExpired:
             rc, out = 124, f"timed out after {timeout}s"
+        except OSError as e:            # missing binary, bad executable path, ... -> a FAIL, not a crash
+            rc, out = 127, f"check command not runnable: {type(e).__name__}: {e}"
         secs = time.time() - t0
         if rc == 0:
             n = re.search(r"(?:# pass|passing)\s*\(?(\d+)", out) or re.search(r"(\d+)\s+passing", out)

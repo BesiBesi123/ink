@@ -36,13 +36,13 @@ const COMMANDS = [
 ];
 
 const stats = (extra = {}) => send('stats', {
-  tps: 19.4, pps: 812, ctx_used: 92800 + turnId * 4100, ctx: 244000, cache_hit: 0.93, secs: 12.3, steps: 3,
-  model: 'Inkling', effort: 'low', mode, branch: 'main', jobs: turnId > 1 ? 2 : 0, ...extra,
+  tps: 25.3, pps: 530, ctx_used: 92800 + turnId * 4100, ctx: 131072, cache_hit: 0.93, secs: 12.3, steps: 3,
+  model: 'Qwen4 35B-A3B', effort: 'high', mode, branch: 'main', jobs: turnId > 1 ? 2 : 0, ...extra,
 });
 
 log(`started with args: ${JSON.stringify(args)}`);
 send('hello', {
-  version: 1, model: 'Inkling', profile: 'smart', effort: 'low', ctx: 244000, cwd: process.cwd(), mode,
+  version: 1, model: 'Qwen4 35B-A3B', profile: 'qwen', effort: 'high', ctx: 131072, cwd: process.cwd(), mode,
   session: 'mock-0001', resumed: 0, commands: COMMANDS,
   tips: ['Ask ink to explain or fix code: "why does test_login fail?"', 'Mention files with @path, run shell with !cmd', 'shift+tab cycles auto / safe / plan mode'],
 });

@@ -411,9 +411,11 @@ _isfile_cache = {}
 
 
 def _isfile(p):
+    """Cached isfile. A False answer is remembered only briefly: right after ink creates the imported file,
+    a stale miss would make the check-fix loop 'fix' a correct import (false positive)."""
     now = time.monotonic()
     hit = _isfile_cache.get(p)
-    if hit and now - hit[1] < 2.0:
+    if hit and now - hit[1] < (2.0 if hit[0] else 0.5):
         return hit[0]
     r = os.path.isfile(p)
     if len(_isfile_cache) > 20000:

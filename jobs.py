@@ -498,6 +498,16 @@ class Jobs:
                     procs = _procs()
                     for j in jobs:
                         self.tree(j, procs)
+                        if not self.alive(j) and j.t_end is None:
+                            self.status(j)             # stamps t_end
+                            while len(j.lines) > 500:  # keep the tail for a post-mortem, drop the rest
+                                j.lines.popleft()
+                            try:
+                                if j.log and not j.log.closed:
+                                    j.log.write(f"# exited {time.strftime('%H:%M:%S')}\n")
+                                    j.log.close()      # a self-exiting job closes its log (was: fd per job)
+                            except Exception:
+                                pass
             except Exception:
                 pass
 
@@ -557,10 +567,12 @@ class Jobs:
         owners = [p for p in listen.get(port, ()) if p not in exclude]
         if not owners:
             return None
+        with self.lock:                      # snapshot: start() can add entries while we scan
+            jobs = list(self.jobs.values())
         desc = []
         for pid in owners:
             exe = procs.get(pid, (0, "?"))[1]
-            ours = next((j for j in self.jobs.values() if pid in j.known and self.alive(j)), None)
+            ours = next((j for j in jobs if pid in j.known and self.alive(j)), None)
             desc.append(f"PID {pid} ({exe}{', ink job ' + str(ours.id) + ' ' + ours.name if ours else ''})")
         return ", ".join(desc)
 
@@ -932,7 +944,9 @@ class Jobs:
     def stop_all(self):
         self._closing = True
         n = 0
-        for job in list(self.jobs.values()):
+        with self.lock:                      # start() mutates self.jobs on the tool thread
+            jobs = list(self.jobs.values())
+        for job in jobs:
             try:
                 if self.alive(job) or self.tree(job):
                     self.stop(job.id, _quiet=True)
