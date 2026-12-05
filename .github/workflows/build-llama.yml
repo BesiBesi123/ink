@@ -28,9 +28,14 @@ jobs:
           git fetch --depth 1 origin $commit
           git checkout FETCH_HEAD
           foreach ($p in Get-ChildItem ../llama/patches/*.diff | Sort-Object Name) {
-            git apply --check $p.FullName
-            git apply $p.FullName
-            Write-Host "applied $($p.Name)"
+            # patches are era-specific (they fix looped-layer MoE prompt processing); if a patch no longer
+            # applies to this commit, build stock and say so instead of failing the release
+            if (git apply --check $p.FullName 2>$null) {
+              git apply $p.FullName
+              Write-Host "applied $($p.Name)"
+            } else {
+              Write-Host "SKIPPED $($p.Name) (no longer applies to this commit)"
+            }
           }
 
       - name: Install CUDA toolkit 12.4 (same as upstream releases)
