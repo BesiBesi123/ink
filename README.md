@@ -1,8 +1,9 @@
 # ink
 
-A local coding agent for your terminal that runs entirely on your own PC. **ink is built specifically for 8 GB
-graphics cards**: it was developed and tuned on an **RTX 4060 8 GB + 32 GB RAM**, and every part of it - the model
-choice, the memory layout, its own inference engine - is shaped around fitting a 35B model into 8 GB of VRAM.
+A local coding agent for your terminal that runs entirely on your own PC. **ink is built for 8 GB RTX 40-series
+cards** (RTX 4060, 4060 Ti 8 GB and similar, with 32 GB of system RAM): it was developed and tuned on an RTX 4060
+8 GB, and every part of it - the model choice, the memory layout, its own inference engine - is shaped around
+fitting a 35B model into 8 GB of VRAM.
 No cloud, no API keys, no Claude/OpenAI: one open model, wrapped in a harness that does the hard parts a small model
 can't do alone.
 
@@ -20,7 +21,7 @@ What's in this repo:
 | Folder | What |
 |---|---|
 | `.` | ink itself: the agent harness (Python) and the terminal UI (`tui/`, Node) |
-| `engine/` | **inkcpp**, a Rust + CUDA inference engine for Qwen4 35B-A3B on 8 GB cards (see below) |
+| `engine/` | **inkcpp**, a Rust + CUDA inference engine for Qwen4 35B-A3B on 8 GB RTX 40-series cards (see below) |
 | `ink-rs/` | a Rust port of the ink harness (work in progress) |
 | `llama/` | the patched llama.cpp build the installer downloads |
 
@@ -76,11 +77,11 @@ them** - structure, checking, memory, and getting unstuck.
 
 Live trace of every session in `~/.ink/trace/` (`python ink_watch.py` prints a digest).
 
-## inkcpp: the engine for 8 GB cards (`engine/`)
+## inkcpp: the engine for 8 GB RTX 40-series cards (`engine/`)
 
 A from-scratch Rust + CUDA engine that runs only Qwen4 35B-A3B, built because a general engine leaves speed on the
 table when the model is 4x bigger than the card. It serves a llama-server compatible HTTP API, so ink drives it as
-its model server. What it does for an 8 GB card:
+its model server. What it does for an 8 GB RTX 40-series card:
 
 - **Experts in RAM, the hot ones in VRAM** - the routed experts live in system RAM; a VRAM cache keeps the
   most-used ones per layer and follows the text as it is written. CPU and GPU run each token's experts side by side.
@@ -92,15 +93,53 @@ its model server. What it does for an 8 GB card:
 - **Small, fast kernels** - int8 KV cache, Qwen sparse attention (only the top 2048 past tokens per step), CUDA
   graphs per layer segment, register-tiled matvecs for 1-4 tokens.
 
-Requirements: an NVIDIA RTX 40-series card with 8 GB+ (the kernels are compiled for `sm_89`; change `-arch` in
-`engine/build.rs` for other cards), 32 GB RAM, Rust (stable), the CUDA toolkit (`CUDA_PATH`) and Visual Studio 2022
-Build Tools.
+### Building and installing the engine
 
-```powershell
-cd engine
-cargo build --release
-powershell -File tools/install-ink.ps1      # ink now starts inkcpp as its model server (-Revert goes back)
-```
+What you need:
+
+- an NVIDIA **RTX 40-series card with 8 GB** of VRAM (the kernels are compiled for `sm_89`, the RTX 40 series) and
+  **32 GB of system RAM**
+- an NVIDIA driver with CUDA 12.8 support (driver 570 or newer)
+- Windows 10/11
+
+Steps (PowerShell):
+
+1. **Install ink first** (see [Install](#install-windows--nvidia) above). It downloads the Qwen4 model the engine runs.
+
+2. **Install the build tools** (once):
+
+   ```powershell
+   winget install Rustlang.Rustup
+   winget install Nvidia.CUDA
+   winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
+   ```
+
+   That is Rust (stable, MSVC toolchain), the CUDA Toolkit (12.8 or newer) and the Visual Studio 2022 C++ Build
+   Tools. Open a new PowerShell afterwards so the new `PATH` and `CUDA_PATH` are picked up.
+
+3. **Build the engine** (the first build compiles the CUDA kernels with `nvcc` and takes a few minutes):
+
+   ```powershell
+   cd ink\engine
+   cargo build --release
+   ```
+
+   The result is `engine\target\release\inkcpp.exe`.
+
+4. **Make ink use it**:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools\install-ink.ps1
+   ```
+
+   This copies the engine to `~/.ink/bin/inkcpp/` and points ink's `qwen_exe` setting in `~/.ink/config.json` at it.
+   It stops a running ink model server so the new engine is used; ink starts it again on demand.
+
+5. **Start ink** as usual (`ink`). To go back to llama.cpp: `powershell -File tools\install-ink.ps1 -Revert`.
+
+If the build cannot find `nvcc`, set `CUDA_PATH` to your CUDA Toolkit folder (e.g.
+`C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8`). If it cannot find the C++ compiler, run the build from
+"Developer PowerShell for VS 2022". After pulling a new version, repeat steps 3 and 4.
 
 Switches (environment variables): `INKCPP_NOSPEC=1` turns speculative decoding off, `INKCPP_DRAFT=n` caps the draft
 depth (default 3). Design notes: `engine/DESIGN.md`.

@@ -2,7 +2,7 @@
 name = "inkcpp"
 version = "0.1.0"
 edition = "2021"
-description = "Inference engine for Inkling 2 Mini on one RTX 4060 + Ryzen 5700X3D box"
+description = "Inference engine for Qwen4 35B-A3B on 8 GB RTX 40-series cards"
 license = "MIT"
 
 [dependencies]
