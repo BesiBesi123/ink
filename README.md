@@ -10,7 +10,6 @@ can't do alone.
 | Qwen4 35B-A3B UD-IQ4_XS (RTX 4060 8 GB, Ryzen 7 5700X3D, 32 GB DDR4) | Reads | Writes | Context |
 |---|---|---|---|
 | **inkcpp** - ink's own engine (`engine/`) | ~1,370 tok/s | ~50 tok/s | 131k |
-| patched llama.cpp (the installer's default) | ~530 tok/s | ~25-33 tok/s | 131k |
 
 Reads = prompt processing (measured on a 30k-token prompt), writes = generation (ink's real prompts, ink's sampling).
 One model, one mode: `/fast`, `/smart`, `/qwen` and `/model` all land on it (kept for old muscle memory). Ink has
@@ -23,7 +22,6 @@ What's in this repo:
 | `.` | ink itself: the agent harness (Python) and the terminal UI (`tui/`, Node) |
 | `engine/` | **inkcpp**, a Rust + CUDA inference engine for Qwen4 35B-A3B on 8 GB RTX 40-series cards (see below) |
 | `ink-rs/` | a Rust port of the ink harness (work in progress) |
-| `llama/` | the patched llama.cpp build the installer downloads |
 
 ## Install (Windows + NVIDIA)
 
@@ -33,15 +31,18 @@ cd ink
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-The installer checks your GPU, RAM, Python 3.11+ and Node 20+ (offers to install them with winget), then downloads:
+The installer checks your GPU, RAM, Python 3.11+ and Node 20+ (offers to install them with winget), builds ink's
+engine and downloads the model:
 
 | What | Where | Size |
 |---|---|---|
-| ink's llama.cpp build (upstream + patches, CUDA 12.4) | `~/.ink/bin/llama` | ~0.6 GB |
+| inkcpp, ink's engine, built from `engine/` (needs Rust + the CUDA Toolkit, see below) | `~/.ink/bin/inkcpp/inkcpp-server.exe` | ~10 MB |
 | Qwen4 35B-A3B UD-IQ4_XS (2 shards + mmproj) | `~/.ink/models` | ~30 GB |
 | terminal UI packages | `tui/node_modules` | small |
 
-and puts an `ink` command on your PATH. Downloads resume if interrupted - just run the installer again.
+and puts an `ink` command on your PATH. Downloads resume if interrupted - just run the installer again. Without Rust
+and the CUDA Toolkit it tells you the three `winget` lines to run, then build with it again (or follow
+[Building and installing the engine](#building-and-installing-the-engine)).
 Then, in any project folder:
 
 ```
@@ -80,8 +81,8 @@ Live trace of every session in `~/.ink/trace/` (`python ink_watch.py` prints a d
 ## inkcpp: the engine for 8 GB RTX 40-series cards (`engine/`)
 
 A from-scratch Rust + CUDA engine that runs only Qwen4 35B-A3B, built because a general engine leaves speed on the
-table when the model is 4x bigger than the card. It serves a llama-server compatible HTTP API, so ink drives it as
-its model server. What it does for an 8 GB RTX 40-series card:
+table when the model is 4x bigger than the card. It serves an OpenAI-style HTTP API (`inkcpp-server.exe`), and ink
+drives it as its model server. What it does for an 8 GB RTX 40-series card:
 
 - **Experts in RAM, the hot ones in VRAM** - the routed experts live in system RAM; a VRAM cache keeps the
   most-used ones per layer and follows the text as it is written. CPU and GPU run each token's experts side by side.
@@ -104,7 +105,8 @@ What you need:
 
 Steps (PowerShell):
 
-1. **Install ink first** (see [Install](#install-windows--nvidia) above). It downloads the Qwen4 model the engine runs.
+1. **Run ink's installer** (see [Install](#install-windows--nvidia) above). It downloads the Qwen4 model the engine
+   runs, and builds the engine for you when Rust and CUDA are already installed (then you are done).
 
 2. **Install the build tools** (once):
 
@@ -132,10 +134,11 @@ Steps (PowerShell):
    powershell -ExecutionPolicy Bypass -File tools\install-ink.ps1
    ```
 
-   This copies the engine to `~/.ink/bin/inkcpp/` and points ink's `qwen_exe` setting in `~/.ink/config.json` at it.
+   This copies the engine to `~/.ink/bin/inkcpp/inkcpp-server.exe` and points ink's `qwen_exe` setting in
+   `~/.ink/config.json` at it.
    It stops a running ink model server so the new engine is used; ink starts it again on demand.
 
-5. **Start ink** as usual (`ink`). To go back to llama.cpp: `powershell -File tools\install-ink.ps1 -Revert`.
+5. **Start ink** as usual (`ink`).
 
 If the build cannot find `nvcc`, set `CUDA_PATH` to your CUDA Toolkit folder (e.g.
 `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8`). If it cannot find the C++ compiler, run the build from
@@ -149,12 +152,6 @@ depth (default 3). Design notes: `engine/DESIGN.md`.
 A Rust port of the harness (agent loop, tools, checks, LSP-lite, code mode, Telegram, playtest). Work in progress:
 the Python version above is the one ink runs. `cargo build --release` in `ink-rs/`.
 
-## llama.cpp
-
-Release builds come from `.github/workflows/build-llama.yml`: upstream llama.cpp at `llama/LLAMA_COMMIT` plus the
-patches in `llama/patches` (see `llama/README.md` - the main one fixes prompt processing for looped-layer MoE
-models on 8 GB cards, llama.cpp issue #32910).
-
 ## Tests
 
 ```
@@ -164,8 +161,8 @@ python -m pytest tests/ -q     # 122 tests: safety gating, core logic, hooks, ch
 ## Configuration
 
 `~/.ink/config.json` - any key, e.g. `{"default_model": "fast", "fast_compact_tokens": 120000, "escalate": "local"}`.
-Model and llama paths: `fast_model`, `smart_model`, `fast_exe`, `smart_exe`, `models_dir`, `llama_dir`.
+Engine and model paths: `qwen_exe` (the inkcpp server, set by the installer), `inkcpp_dir`, `models_dir`, `qwen_dir`.
 
 ## License
 
-MIT (see LICENSE), including `engine/` and `ink-rs/`. Models and llama.cpp keep their own licenses.
+MIT (see LICENSE), including `engine/` and `ink-rs/`. The model keeps its own license.

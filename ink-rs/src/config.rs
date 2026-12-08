@@ -67,7 +67,7 @@ pub fn profile() -> Profile {
         title: "Qwen4 35B-A3B".into(),
         port: std::env::var("INK_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(cfg_i("qwen_port", 18670) as u16),
         ctx: cfg_i("qwen_ctx", 131072) as usize,
-        exe: cfg_str("qwen_exe").map(PathBuf::from).unwrap_or_else(|| state().join("bin").join("inkcpp").join("llama-server.exe")),
+        exe: cfg_str("qwen_exe").map(PathBuf::from).unwrap_or_else(|| state().join("bin").join("inkcpp").join("inkcpp-server.exe")),
         model: cfg_str("qwen_model").map(PathBuf::from).unwrap_or_else(|| qdir.join("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")),
         effort: cfg_str("qwen_effort").unwrap_or_else(|| "high".into()),
     }

@@ -2,7 +2,7 @@
 that does one job (explore the code, review a diff, write and run tests) and returns only a short report.
 The main conversation stays small - and its KV cache is never clobbered:
 
-  local   - the llama-server on this PC. With 2+ slots the subagent uses slot 1; with one slot the main
+  local   - the inkcpp-server on this PC. With 2+ slots the subagent uses slot 1; with one slot the main
             conversation's KV is saved to disk first and restored afterwards (a few seconds).
   remote  - any OpenAI-compatible endpoint from ~/.ink/providers.json (free tiers: OpenRouter, Nous Portal,
             opencode zen, Groq, Cerebras, ...). Providers are rotated on rate limits (429/quota) with cooldowns and

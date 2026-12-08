@@ -1,5 +1,5 @@
-//! `inkcpp serve`: an OpenAI-style chat server for INK Code on the Qwen4 hybrid engine, a drop-in for the
-//! llama-server INK used to run (same command line, same endpoints and streaming fields INK reads):
+//! `inkcpp serve` (installed as inkcpp-server.exe): INK's model server, an OpenAI-style chat server on the Qwen4
+//! hybrid engine. INK starts it with the flags below and reads these endpoints and streaming fields:
 //!
 //! * GET  /health, /slots, /v1/models
 //! * POST /v1/chat/completions (stream or not; reasoning_content, content and tool_calls deltas, usage, timings,
@@ -39,7 +39,7 @@ pub struct Opts {
 }
 
 impl Opts {
-    /// llama-server's command line (the flags INK passes); unknown flags are ignored, with their value if any.
+    /// The server command line (the flags INK passes); unknown flags are ignored, with their value if any.
     pub fn parse(args: &[String]) -> Result<Self> {
         let mut o = Opts {
             model: PathBuf::new(),
@@ -76,7 +76,7 @@ impl Opts {
                 _ if a.starts_with('-') => take = !v.starts_with('-') || v.parse::<f64>().is_ok(),
                 _ => take = false,
             }
-            // "-fa on" style: -fa takes a value in newer llama-server builds
+            // "-fa on" style: -fa takes a value
             if a == "-fa" && (v == "on" || v == "off" || v == "auto") {
                 take = true;
             }

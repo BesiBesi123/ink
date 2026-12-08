@@ -576,7 +576,7 @@ Saved skills - when one fits the task, use it in `code` instead of writing new c
         self.messages.push(json!({"role": "user", "content": text}));
     }
 
-    // ------------------------------------------------------------------ KV cache slots (inkcpp / llama-server)
+    // ------------------------------------------------------------------ KV cache slots (inkcpp-server)
     fn kv_name(&self) -> String {
         format!("{}.bin", self.session_file.file_stem().unwrap_or_default().to_string_lossy())
     }

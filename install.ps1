@@ -1,7 +1,7 @@
 ﻿<#
   ink installer (Windows, NVIDIA GPU).
   Sets up everything ink needs, the same way it runs on the author's PC:
-    - ink's llama.cpp build (upstream + patches, see llama/README.md) -> ~/.ink/bin/llama
+    - inkcpp, ink's own engine, built from engine/                   -> ~/.ink/bin/inkcpp/inkcpp-server.exe
     - the models from models.json                                     -> ~/.ink/models   (resumable downloads)
     - the terminal UI (npm packages)                                  -> tui/node_modules
     - an `ink` command on your PATH                                   -> ~/.ink/bin/ink.cmd
@@ -17,7 +17,7 @@ $ErrorActionPreference = "Stop"
 $App = $PSScriptRoot
 $Home_ = Join-Path $env:USERPROFILE ".ink"
 $Bin = Join-Path $Home_ "bin"
-$LlamaDir = Join-Path $Bin "llama"
+$EngineDir = Join-Path $App "engine"
 $ModelDir = Join-Path $Home_ "models"
 
 function Say($m) { Write-Host "  $m" }
@@ -69,23 +69,22 @@ if ($node) { Say "Node: $(node --version)" } else { Say "Node: not installed - i
 if (Test-Path "C:\Program Files\Git\bin\bash.exe") { Say "Git Bash: found (ink's run tool uses it)" }
 else { Say "Git Bash: not found - ink's run tool will use PowerShell (install Git for Windows for best results)" }
 
-# ---------------------------------------------------------------- llama.cpp build
-Head "llama.cpp (ink build)"
-New-Item -ItemType Directory -Force $LlamaDir | Out-Null
-if (Test-Path (Join-Path $LlamaDir "llama-server.exe")) {
-  Say "already installed in $LlamaDir"
+# ---------------------------------------------------------------- inkcpp (ink's engine)
+Head "inkcpp (ink's engine)"
+$installed = Join-Path $Bin "inkcpp\inkcpp-server.exe"
+if (Test-Path $installed) {
+  Say "already installed: $installed (rebuild after an update: cargo build --release in engine\, then engine\tools\install-ink.ps1)"
+} elseif ((Have "cargo") -and (Have "nvcc")) {
+  Say "building inkcpp (the first build compiles the CUDA kernels: a few minutes)"
+  Push-Location $EngineDir
+  try { cargo build --release; if ($LASTEXITCODE -ne 0) { throw "cargo build failed" } } finally { Pop-Location }
+  & (Join-Path $EngineDir "tools\install-ink.ps1")
 } else {
-  $rel = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "ink-installer" }
-  foreach ($pattern in @("llama-ink-win-cuda*.zip", "cudart-win-cuda*.zip")) {
-    $asset = $rel.assets | Where-Object { $_.name -like $pattern } | Select-Object -First 1
-    if (-not $asset) { throw "Release $($rel.tag_name) of $Repo has no $pattern" }
-    $zip = Join-Path $env:TEMP $asset.name
-    Say "downloading $($asset.name) ($([math]::Round($asset.size / 1MB)) MB)"
-    curl.exe -sSfL -o $zip $asset.browser_download_url
-    Expand-Archive -Force $zip $LlamaDir
-    Remove-Item $zip
-  }
-  Say "installed $($rel.tag_name) to $LlamaDir"
+  Say "inkcpp needs Rust and the CUDA Toolkit to build. Install them once (then open a new PowerShell):" 
+  Say "  winget install Rustlang.Rustup"
+  Say "  winget install Nvidia.CUDA"
+  Say "  winget install Microsoft.VisualStudio.2022.BuildTools --override `"--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive`""
+  Say "and run this installer again: it builds and installs the engine (the steps are also in README.md)."
 }
 
 # ---------------------------------------------------------------- models

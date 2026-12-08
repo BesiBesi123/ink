@@ -1,4 +1,4 @@
-"""ink's leaf layer: paths, config (~/.ink/config.json + INK_<KEY> env), llama.cpp exe layout, terminal
+"""ink's leaf layer: paths, config (~/.ink/config.json + INK_<KEY> env), inkcpp server layout, terminal
 styling and tiny text utils. Imports nothing from ink - everything else in the codebase imports from here.
 Split out of ink.py 2026-12-05 (roadmap item 22, module by module with the test suite green between each)."""
 import datetime
@@ -51,28 +51,13 @@ def _first(*paths):
             return str(c)
     return str(paths[0])
 
-# ---------------------------------------------------------------- llama.cpp layout
-_EXE_NAME = "llama-server.exe" if os.name == "nt" else "llama-server"
-LLAMA_DIR = Path(_cfg("llama_dir", str(Path.home() / ".ink" / "bin" / "llama")))   # install.ps1 puts ink's build here
+# ---------------------------------------------------------------- inkcpp layout
+# ink's model server is inkcpp (our own Rust + CUDA engine, llm-tune/inkcpp), installed by its tools/install-ink.ps1
+# as ~/.ink/bin/inkcpp/inkcpp-server.exe. Qwen4-35B-A3B UD-IQ4_XS: experts in RAM with a VRAM expert cache, MTP drafts.
+_EXE_NAME = "inkcpp-server.exe" if os.name == "nt" else "inkcpp-server"
+INKCPP_DIR = Path(_cfg("inkcpp_dir", str(Path.home() / ".ink" / "bin" / "inkcpp")))
 MODELS_DIR = Path(_cfg("models_dir", str(Path.home() / ".ink" / "models")))
-_HERMES = Path.home() / "AppData" / "Local" / "hermes"
-LLAMA_EXE = _first(LLAMA_DIR / _EXE_NAME, TUNE / "llamacpp-b12728" / "bin" / _EXE_NAME)
-HERMES_EXE = _cfg("fast_exe", _first(LLAMA_DIR / _EXE_NAME, _HERMES / "tools" / "llamacpp-cuda-11671-win32-x64" / _EXE_NAME))
-# Qwen4-35B-A3B (UD-IQ4_XS ~29.8GB incl the 20.5B PLE table): needs llama.cpp b12977 (qwen4exp day-0 build).
-# All expert weights in RAM (GPU ones measured slower/OOM on 8GB), --load-mode none = +30% gen (weights resident),
-# embedded MTP draft. Measured 2026-12-04: 31-33 gen / ~530 prefill tok/s.
-# Qwen4-35B-A3B needs llama.cpp b12977+ (the qwen4exp arch): prefer the dedicated b12977 dir the installer
-# fills, then the main llama dir when ITS BUILD.txt stamps a 12977 build, then the local llm-tune fallback.
-def _llama_12977(dir_: Path) -> bool:
-    try:
-        return "12977" in (Path(dir_) / "BUILD.txt").read_text("utf-8", "replace")
-    except Exception:
-        return False
-
-_qwen_dirs = [STATE / "bin" / "llama-b12977"]
-if _llama_12977(LLAMA_DIR) or (LLAMA_DIR / "llama-b12977").is_dir():
-    _qwen_dirs.append(LLAMA_DIR if _llama_12977(LLAMA_DIR) else LLAMA_DIR / "llama-b12977")
-QWEN_EXE = _cfg("qwen_exe", _first(*[d / _EXE_NAME for d in _qwen_dirs], TUNE / "llamacpp-b12977" / _EXE_NAME))
+QWEN_EXE = _cfg("qwen_exe", str(INKCPP_DIR / _EXE_NAME))
 QWEN_DIR = Path(_cfg("qwen_dir", _first(MODELS_DIR / "qwen4-35b-ud-iq4xs", TUNE / "models" / "qwen4-35b-ud-iq4xs")))
 QWEN_MODEL = QWEN_DIR / "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 QWEN_MMPROJ = QWEN_DIR / "mmproj-Qwen4-35B-A3B-Q8_0.gguf"

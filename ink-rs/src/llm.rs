@@ -1,4 +1,4 @@
-//! The model client: OpenAI-style chat completions streamed (SSE) from the local inkcpp / llama-server.
+//! The model client: OpenAI-style chat completions streamed (SSE) from the local inkcpp-server.
 //! A small HTTP/1.1 client over a raw socket, so an interrupt can shut the socket down at once - the server sees
 //! the connection drop and stops generating (no thread left blocked on a read).
 use anyhow::{bail, Context, Result};

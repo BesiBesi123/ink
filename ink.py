@@ -1,6 +1,6 @@
 """ink - a local coding agent for the terminal, tuned for RTX 4060 8GB + Ryzen 7 5700X3D + 32GB.
 
-Brain: Qwen4 35B-A3B (one mode, ~131k ctx, ~25 tok/s write), served by llama.cpp.
+Brain: Qwen4 35B-A3B (one mode, ~131k ctx, ~50 tok/s write), served by inkcpp (our own Rust + CUDA engine).
 Speed design for a ~44 tok/s prefill model:
   * lean system prompt + short tool schemas; tool output is capped
   * history is append-only and reasoning is sent back verbatim, so every turn reuses the server's KV cache
@@ -47,7 +47,7 @@ for _s in (sys.stdout, sys.stderr):
 
 from inkbase import (APP_DIR, TUNE, STATE, SLOT_DIR, SESS_DIR, BACKUP_DIR, UNDO_DIR, LOG_FILE, CFG_FILE,
                      MEMORY_DIR, RECALL_DB, CONFIG, _config, _cfg, log, _first,
-                     _EXE_NAME, LLAMA_DIR, MODELS_DIR, _HERMES, LLAMA_EXE, HERMES_EXE,
+                     _EXE_NAME, INKCPP_DIR, MODELS_DIR,
                      QWEN_EXE, QWEN_DIR, QWEN_MODEL, QWEN_MMPROJ, QWEN_MM_ARGS,
                      READ_LINES, READ_CHARS, GREP_MATCHES, GREP_PER_FILE, GLOB_SHOW, RUN_CHARS, MAX_TOKENS,
                      COMPACT_TOKENS, PIN_EVERY, PIN_TOKENS, VERIFY, DREAM, COMPRESS_PORT, COMPRESS_MIN,
@@ -68,7 +68,7 @@ PROFILES = {
         title="Qwen4 35B-A3B", port=int(_cfg("qwen_port", 18670)), ctx=int(_cfg("qwen_ctx", 131072)),
         exe=QWEN_EXE, effort=str(_cfg("qwen_effort", "max")),
         model=_cfg("qwen_model", QWEN_MODEL),
-        # UD-IQ4_XS ~29.8GB incl the 20.5B PLE table: needs llama.cpp b12977 (qwen4exp day-0 build).
+        # UD-IQ4_XS ~29.8GB incl the 20.5B PLE table, served by inkcpp-server.
         # Expert weights all in RAM, --load-mode none = +30% gen (weights resident), embedded MTP draft.
         # Measured 2026-12-04: 31-33 gen / ~530 prefill tok/s; live agent runs ~25-26 write tok/s.
         # The template accepts only xhigh/high/low/off reasoning_effort; vision via the mmproj sidecar.
@@ -76,7 +76,7 @@ PROFILES = {
               "-ub", str(_cfg("qwen_ubatch", 1024)), "--n-cpu-moe", "99", "--load-mode", "none",
               "--temp", "1.0", "--top-k", "20", "--top-p", "0.95", "--min-p", "0",
               "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"] + QWEN_MM_ARGS,
-        # layouts, tried in order: (1) -np 2 -> llama.cpp splits the ctx evenly over the slots (verified live:
+        # layouts, tried in order: (1) -np 2 -> the server splits the ctx evenly over the slots (verified live:
         # -c 131072 -> 2 slots x 65536), so the conversation would keep 65k and slot 1 serve a parallel subagent;
         # on this 8GB card with mmproj it spills VRAM, so (2) plain single slot at the full ~131k ctx loads;
         # (3) KV in RAM for bigger windows - gen slows as ctx fills, last resort.
@@ -188,11 +188,11 @@ def port_busy(port):
         s.close()
 
 def find_servers(model_path):
-    """PIDs of llama-server processes that serve the given model file."""
+    """PIDs of inkcpp-server processes that serve the given model file."""
     if not IS_WIN:
         return []
     name = Path(model_path).name
-    ps = ("Get-CimInstance Win32_Process -Filter \"Name='llama-server.exe'\" | "
+    ps = ("Get-CimInstance Win32_Process -Filter \"Name='inkcpp-server.exe'\" | "
           f"Where-Object {{ $_.CommandLine -like '*{name}*' }} | ForEach-Object {{ $_.ProcessId }}")
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20)
@@ -207,7 +207,7 @@ DREAM_PID = Path.home() / ".ink" / "dream.pid"
 
 def stop_dream(why=""):
     """A background dream (memory review after a session) occupies the single model slot; anything the user
-    is waiting for comes first. Killing it closes its HTTP request, so llama-server cancels the task."""
+    is waiting for comes first. Killing it closes its HTTP request, so inkcpp-server cancels the task."""
     try:
         pid = int(DREAM_PID.read_text().strip())
     except Exception:
@@ -297,8 +297,8 @@ def ensure_server(key):
             kill(pid)
         time.sleep(2)
     if not Path(p["exe"]).is_file():
-        out(f"{RED('llama-server not found:')} {p['exe']}")
-        out(GRAY(f"  run install.ps1 in {APP_DIR} to install it, or set qwen_exe in {CFG_FILE}"))
+        out(f"{RED('inkcpp-server not found:')} {p['exe']}")
+        out(GRAY(f"  build inkcpp and run its tools/install-ink.ps1 to install it, or set qwen_exe in {CFG_FILE}"))
         return False
     if not Path(p["model"]).is_file():
         out(f"{RED('model not found:')} {p['model']}")
@@ -3692,7 +3692,7 @@ def recent_session(cwd):
     return False
 
 def main():
-    ap = argparse.ArgumentParser(prog="ink", description="local coding agent (single model: Qwen4 35B-A3B on llama.cpp)")
+    ap = argparse.ArgumentParser(prog="ink", description="local coding agent (single model: Qwen4 35B-A3B on inkcpp)")
     ap.add_argument("prompt", nargs="*", help="start with this prompt")
     ap.add_argument("-p", "--print", dest="once", help="run one prompt non-interactively and exit")
     ap.add_argument("--fast", "--smart", action="store_true", help=argparse.SUPPRESS)  # legacy flags, one mode now

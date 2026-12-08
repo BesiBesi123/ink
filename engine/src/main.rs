@@ -17,9 +17,9 @@ const DEFAULT_MODEL: &str = r"model.gguf"; // dev commands only: pass a model pa
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // installed as llama-server.exe (INK launches it with llama-server's command line) or `inkcpp serve ...`
+    // installed as inkcpp-server.exe (INK launches it with the server flags directly) or `inkcpp serve ...`
     let exe = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase())).unwrap_or_default();
-    if exe.starts_with("llama-server") || args.first().is_some_and(|a| a.starts_with('-')) {
+    if exe.starts_with("inkcpp-server") || args.first().is_some_and(|a| a.starts_with('-')) {
         return server::serve(&args);
     }
     if args.first().map(String::as_str) == Some("serve") {

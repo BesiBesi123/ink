@@ -1,4 +1,4 @@
-//! ink (Rust): a local coding agent for the inkcpp / llama-server Qwen4 model. One binary: the engine runs on a
+//! ink (Rust): a local coding agent for the Qwen4 model on inkcpp. One binary: the engine runs on a
 //! thread, the terminal UI on the main thread (or -p for one headless prompt).
 mod agent;
 mod checks;
