@@ -15,9 +15,9 @@ export function Welcome({ hello, t, width }) {
   const model = [hello.model, hello.profile, hello.effort].filter(Boolean).join(' · ');
   const cwd = String(hello.cwd || process.cwd());
   return h(Box, { flexDirection: 'column', marginBottom: 0 },
-    h(Box, { borderStyle: 'round', borderColor: t.accent, paddingX: 1, flexDirection: 'column', width: w },
-      h(Text, null, h(Text, { color: t.accent }, '✻ '), h(Text, { bold: true }, 'ink'),
-        h(Text, { color: t.dim }, hello.version ? `  protocol v${hello.version}` : '')),
+    h(Box, { borderStyle: 'double', borderColor: t.border, paddingX: 1, flexDirection: 'column', width: w },
+      h(Text, null, h(Text, { bold: true }, '✒ INK'),
+        h(Text, { color: t.dim }, hello.version ? `  ·  v${hello.version}` : '')),
       h(Text, null, ' '),
       h(Text, { color: t.dim, italic: true }, '  /help for help, ? in the prompt for shortcuts'),
       h(Text, null, ' '),
@@ -53,7 +53,7 @@ export function labelText(label, t) {
 }
 
 export function ToolRow({ it, t, width }) {
-  const dot = chalk.hex(it.ok ? t.ok : t.err)('●');
+  const dot = chalk.hex(it.ok ? t.ok : t.err)('▸');
   const head = h(Text, { wrap: 'truncate-end' }, `${dot} ${labelText(it.label, t)}`);
   const body = [];
   if (it.diffs?.length) {
@@ -61,7 +61,7 @@ export function ToolRow({ it, t, width }) {
     if (!it.ok && it.summary) body.push(h(Text, { key: 's', color: t.err }, '     ' + clean(it.summary)));
   } else {
     const sum = clean(it.summary || (it.ok ? 'done' : 'failed')).split('\n')[0];
-    body.push(h(Text, { key: 's', wrap: 'truncate-end' }, chalk.hex(t.dim)('  ⎿  ') + chalk.hex(it.ok ? t.dim : t.err)(sum)));
+    body.push(h(Text, { key: 's', wrap: 'truncate-end' }, chalk.hex(t.dim)('  ↳  ') + chalk.hex(it.ok ? t.dim : t.err)(sum)));
     const prev = (it.preview || []).slice(0, 6).map((l) => clean(l));
     if (prev.length) body.push(h(Box, { key: 'p', flexDirection: 'column', paddingLeft: 5 },
       ...prev.map((l, i) => h(Text, { key: i, color: t.dim, wrap: 'truncate-end' }, l || ' '))));
@@ -72,7 +72,7 @@ export function ToolRow({ it, t, width }) {
 export function Md({ it, t, width }) {
   const body = renderMarkdown(it.text, t, width - 3);
   return h(Box, { flexDirection: 'row' },
-    h(Box, { width: 2, flexShrink: 0 }, h(Text, null, it.first ? chalk.hex(t.text)('●') : ' ')),
+    h(Box, { width: 2, flexShrink: 0 }, h(Text, null, it.first ? chalk.hex(t.text)('▍') : ' ')),
     h(Box, { flexDirection: 'column', flexGrow: 1 }, h(Text, null, body)));
 }
 
@@ -97,7 +97,7 @@ export function Check({ it, t }) {
 }
 
 export function Thought({ it, t }) {
-  return h(Text, { color: t.dim, italic: true }, `∴ Thought for ${fmtSecs(it.secs)}`, h(Text, { color: t.faint, italic: false }, '  (ctrl+o to expand)'));
+  return h(Text, { color: t.dim, italic: true }, `✐ Thought for ${fmtSecs(it.secs)}`, h(Text, { color: t.faint, italic: false }, '  (ctrl+o to expand)'));
 }
 
 export function AskResult({ it, t }) {
@@ -118,15 +118,15 @@ export function Transcript({ it, t, width }) {
   log.entries.forEach((e, i) => {
     if (e.type === 'thinking') {
       parts.push(h(Box, { key: i, flexDirection: 'column', marginTop: 1 },
-        h(Text, { color: t.dim, italic: true }, `∴ Thinking (${fmtSecs(e.secs)})`),
+        h(Text, { color: t.dim, italic: true }, `✐ Thinking (${fmtSecs(e.secs)})`),
         h(Box, { paddingLeft: 2 }, h(Text, { color: t.dim, italic: true }, clean(e.text).trim() || '(empty)'))));
     } else if (e.type === 'tool') {
       let lines = clean(e.output).replace(/\s+$/, '').split('\n');
       const more = lines.length - MAX_OUTPUT_LINES;
       if (more > 0) lines = lines.slice(0, MAX_OUTPUT_LINES);
       parts.push(h(Box, { key: i, flexDirection: 'column', marginTop: 1 },
-        h(Text, null, `${chalk.hex(e.ok ? t.ok : t.err)('●')} ${labelText(e.label, t)}`),
-        h(Text, { color: t.dim }, '  ⎿  ' + clean(e.summary || '')),
+        h(Text, null, `${chalk.hex(e.ok ? t.ok : t.err)('▸')} ${labelText(e.label, t)}`),
+        h(Text, { color: t.dim }, '  ↳  ' + clean(e.summary || '')),
         h(Box, { paddingLeft: 5 }, h(Text, null, lines.join('\n') || ' ')),
         more > 0 ? h(Text, { color: t.dim }, `     … ${more} more lines`) : null));
     }

@@ -1,0 +1,3 @@
+[build]
+# tuned for the CPU that builds it (developed on a Ryzen 7 5700X3D: AVX2 + FMA + F16C)
+rustflags = ["-C", "target-cpu=native"]

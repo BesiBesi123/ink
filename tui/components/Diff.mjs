@@ -62,6 +62,6 @@ export function diffHeader(d) {
 
 export function DiffBlock({ d, t, width, first = true }) {
   return h(Box, { flexDirection: 'column' },
-    h(Text, null, chalk.hex(t.dim)(first ? '  ⎿  ' : '     ') + chalk.bold(diffHeader(d))),
+    h(Text, null, chalk.hex(t.dim)(first ? '  ↳  ' : '     ') + chalk.bold(diffHeader(d))),
     h(Text, null, diffLines(d, t, width).join('\n')));
 }

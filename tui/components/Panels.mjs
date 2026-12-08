@@ -14,17 +14,23 @@ export function PlanPanel({ plan, t }) {
     start = Math.max(0, Math.min(doing - 3, steps.length - MAX_STEPS));
   }
   const shown = steps.slice(start, start + MAX_STEPS);
-  const rows = shown.map((s, i) => {
+  const rows = shown.flatMap((s, i) => {
     const txt = clean(s.step ?? s.text ?? '');
+    let row;
     switch (s.status) {
-      case 'done': return h(Text, { key: i, color: t.faint, strikethrough: true, wrap: 'truncate-end' }, `✔ ${txt}`);
-      case 'doing': return h(Text, { key: i, color: t.accent, bold: true, wrap: 'truncate-end' }, `▶ ${txt}`);
-      case 'dropped': return h(Text, { key: i, color: t.faint, strikethrough: true, wrap: 'truncate-end' }, `✘ ${txt}`);
-      default: return h(Text, { key: i, wrap: 'truncate-end' }, `☐ ${txt}`);
+      case 'done': row = h(Text, { key: i, color: t.faint, strikethrough: true, wrap: 'truncate-end' }, `✔ ${txt}`); break;
+      case 'doing': row = h(Text, { key: i, color: t.accent, bold: true, wrap: 'truncate-end' }, `▶ ${txt}`); break;
+      case 'dropped': row = h(Text, { key: i, color: t.faint, strikethrough: true, wrap: 'truncate-end' }, `✘ ${txt}`); break;
+      default: row = h(Text, { key: i, wrap: 'truncate-end' }, `☐ ${txt}`);
     }
+    if (s.status !== 'doing' || !Array.isArray(s.subs) || !s.subs.length) return [row];
+    // live brain directions: the sub-steps of the step under work, updated as the model re-sends the plan
+    const subs = s.subs.slice(0, 8).map((sub, j) =>
+      h(Text, { key: `${i}:${j}`, color: t.faint, wrap: 'truncate-end' }, `  · ${clean(sub)}`));
+    return [row, ...subs];
   });
   return h(Box, { flexDirection: 'column', paddingLeft: 2, marginTop: 0 },
-    plan.goal ? h(Text, { color: t.dim, wrap: 'truncate-end' }, '⎿  ' + clean(plan.goal)) : null,
+    plan.goal ? h(Text, { color: t.dim, wrap: 'truncate-end' }, '↳  ' + clean(plan.goal)) : null,
     h(Box, { flexDirection: 'column', paddingLeft: 3 },
       start > 0 ? h(Text, { color: t.faint }, `… ${start} earlier`) : null,
       ...rows,
@@ -49,13 +55,13 @@ export function AskBox({ ask, t, width }) {
       h(Text, null, lines.join('\n')),
       more > 0 ? h(Text, { color: t.dim }, `… ${more} more lines`) : null) : null,
     diff ? h(Box, { flexDirection: 'column', paddingLeft: 2, marginTop: 1 },
-      h(Text, { color: t.dim }, '  ⎿  ' + chalk.bold('the change you are approving:')),
+      h(Text, { color: t.dim }, '  ↳  ' + chalk.bold('the change you are approving:')),
       h(Text, null, diffLines({ diff }, t, Math.min(width, 120) - 6).join('\n'))) : null,
     h(Box, { marginTop: 1 }, h(Text, null, 'Do you want to proceed?')),
     ...ask.options.map((o, i) => {
       const sel = i === ask.sel;
       const label = `${i + 1}. ${OPT_LABEL[o] || o}${o === 'no' ? chalk.hex(t.dim)(' (esc)') : ''}`;
-      return h(Text, { key: o, color: sel ? t.accent : undefined }, (sel ? '❯ ' : '  ') + label);
+      return h(Text, { key: o, color: sel ? t.accent : undefined }, (sel ? '» ' : '  ') + label);
     }),
     ask.typing ? h(Box, { borderStyle: 'round', borderColor: t.border, paddingX: 1, marginTop: 1 },
       h(Text, null, '> ' + withCursor(ask.inputText, ask.inputCur, 'what should ink do instead? (enter to send, esc to just deny)', t))) : null);

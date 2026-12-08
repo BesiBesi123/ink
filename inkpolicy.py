@@ -67,6 +67,16 @@ def dangerous_cmd(cmd):
     return None
 
 
+def norm_run_timeout(timeout, cap=900):
+    """Models send run-tool timeouts in seconds (60) or milliseconds (60000, meaning the same minute).
+    A value over 1200 was almost certainly milliseconds - without this, one 60000 wedged a turn for hours
+    because the kill legitimately 'would fire' 16 h later. The cap bounds even a deliberate big number."""
+    t = int(timeout or 120)
+    if t > 1200:
+        t = max(t // 1000, 1)
+    return max(min(t, cap), 3)
+
+
 # ---------------------------------------------------------------- expert-brief trigger tables
 GUIDE_TRIGGERS = [
     ("solidity-security.md", lambda path, text: path.endswith(".sol") or "hardhat" in path),

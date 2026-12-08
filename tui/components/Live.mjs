@@ -14,7 +14,7 @@ function tailLines(text, width, n) {
 export function LiveThinking({ thinking, t, width }) {
   const { lines, hidden } = tailLines(thinking.text, width - 4, 6);
   return h(Box, { flexDirection: 'column', marginTop: 1 },
-    h(Text, { color: t.dim, italic: true }, `∴ Thinking… `, h(Text, { color: t.faint, italic: false }, fmtSecs(thinking.secs))),
+    h(Text, { color: t.dim, italic: true }, `✐ Thinking… `, h(Text, { color: t.faint, italic: false }, fmtSecs(thinking.secs))),
     hidden ? h(Text, { color: t.faint }, '  …') : null,
     lines.length ? h(Box, { paddingLeft: 2 }, h(Text, { color: t.dim, italic: true }, lines.join('\n'))) : null);
 }
@@ -23,7 +23,7 @@ export function LiveAnswer({ answer, t, width, maxLines }) {
   if (!answer.text.trim()) return null;
   const { lines, hidden } = tailLines(answer.text, width - 3, Math.max(3, maxLines));
   return h(Box, { flexDirection: 'row', marginTop: 1 },
-    h(Box, { width: 2, flexShrink: 0 }, h(Text, null, answer.first && !hidden ? '●' : ' ')),
+    h(Box, { width: 2, flexShrink: 0 }, h(Text, null, answer.first && !hidden ? '▍' : ' ')),
     h(Box, { flexDirection: 'column' },
       hidden ? h(Text, { color: t.faint }, `… ${hidden} more lines above`) : null,
       h(Text, null, lines.join('\n'))));
@@ -33,8 +33,8 @@ export function PendingTool({ p, t, tick, now }) {
   const on = Math.floor(tick / 5) % 2 === 0;
   const secs = (now - p.start) / 1000;
   return h(Box, { flexDirection: 'column', marginTop: 1 },
-    h(Text, { wrap: 'truncate-end' }, chalk.hex(on ? t.accent : t.faint)('●') + ' ' + labelText(p.label, t)),
-    h(Text, { color: t.dim }, `  ⎿  ${p.diffs.length ? 'writing…' : 'running…'}${secs >= 2 ? ' ' + fmtSecs(secs) : ''}`));
+    h(Text, { wrap: 'truncate-end' }, chalk.hex(on ? t.accent : t.faint)('▸') + ' ' + labelText(p.label, t)),
+    h(Text, { color: t.dim }, `  ↳  ${p.diffs.length ? 'writing…' : 'running…'}${secs >= 2 ? ' ' + fmtSecs(secs) : ''}`));
 }
 
 function shimmer(word, tick, t) {

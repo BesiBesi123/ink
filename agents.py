@@ -245,8 +245,8 @@ TOOLCALL_RETRY = ("The server refused your last step: the tool_call arguments we
 
 class Subagent:
     """run() -> report text. `host` is the ink Agent (for its tools, port, kwargs, printing and permissions)."""
-    MAX_STEPS = 30
-    MAX_CTX_CHARS = 90000  # ~22k tokens: the subagent wraps up beyond this
+    MAX_STEPS = 60
+    MAX_CTX_CHARS = 110000  # ~28k tokens: the subagent wraps up beyond this
 
     def __init__(self, host, spec, router=None, tools_inst=None):
         self.host, self.spec = host, spec

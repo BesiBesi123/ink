@@ -105,12 +105,19 @@ const DIFF = `@@ -1,6 +1,7 @@
 async function demoTurn(text) {
   const plan = (doing) => send('plan', {
     goal: 'Fix the failing date test', key_points: ['two-digit years'],
-    steps: ['Read src/date.js', 'Fix the year window', 'Run the tests'].map((step, i) => ({ step, status: i < doing ? 'done' : i === doing ? 'doing' : 'todo' })),
+    steps: [
+      { step: 'Read src/date.js', status: doing > 0 ? 'done' : 'doing', ...(doing === 0 ? { subs: ['Open the file', 'Find the year window clamp'] } : {}) },
+      { step: 'Fix the year window', status: doing === 1 ? 'doing' : doing > 1 ? 'done' : 'todo',
+        ...(doing === 1 ? { subs: ['Reject years < 100 as already-4-digit', 'Slide 00-49 onto 2000s', 'Re-run the tests'] } : doing > 1 ? { subs: [] } : {}) },
+      { step: 'Run the tests', status: doing > 2 ? 'done' : doing === 2 ? 'doing' : 'todo' },
+    ].map((s, i) => ({ ...s, status: s.status === 'doing' && i !== doing ? 'todo' : s.status })),
   });
   for (let d = 0; d <= 11400; d += 2850) { if (interrupted) return; send('progress', { done: d, total: 11400 }); await sleep(120); }
   if (!(await stream('thinking_delta', THINK, 9, 20))) return;
   send('thinking_end', { secs: 2.4, tokens: Math.round(THINK.length / 4) });
   plan(0);
+  await sleep(900);        // the plan panel (with its live sub-steps) has a real window on screen
+  if (interrupted) return;
   send('tool_start', { id: 't1', name: 'read_file', label: 'Read(src/date.js)', args: { path: 'src/date.js' } });
   await sleep(300);
   send('tool_end', { id: 't1', ok: true, summary: 'Read 6 lines', preview: ['export function parseDate(s) {', "  const [d, m, y] = s.split('/').map(Number);"], output: DIFF.replace(/^[-+ @].?/gm, '') });

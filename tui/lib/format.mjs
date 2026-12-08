@@ -43,4 +43,4 @@ export function pickVerb(prev) {
   return v;
 }
 
-export const SPIN_FRAMES = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
+export const SPIN_FRAMES = ['·', '˙', '∙', '•', '●', '•', '∙', '˙'];   // an ink drop filling and falling

@@ -1,0 +1,14 @@
+<|im_start|>system
+You are INK Code, a coding agent. Use the tools when needed.<|im_end|>
+<|im_start|>user
+Fix the off-by-one in `range(len(xs) - 1)` and explain why it's wrong. I've tried it; they'll check it're fine.<|im_end|>
+<|im_start|>assistant
+<think>
+The loop skips the last element.
+</think>
+Here's the fix:
+
+```python
+for i in range(len(xs)):
+    total += xs[i] * 3.14159 - 1_000_000
+```

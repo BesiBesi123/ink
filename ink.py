@@ -54,9 +54,10 @@ from inkbase import (APP_DIR, TUNE, STATE, SLOT_DIR, SESS_DIR, BACKUP_DIR, UNDO_
                      COMPRESS_RATE, COMPRESS_PY, AUTO_CHECKS, CHECK_ROUNDS, CHECK_TIMEOUT, GUIDES_DIR,
                      AUTO_REVIEW, REVIEW_MIN_LINES, DREAM_EVERY, DREAM_IDLE_S,
                      _c, DIM, BOLD, ITAL, RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, GRAY, ACCENT, CLR,
-                     ANSI_RX, SPIN, short, ktok)
+                     ANSI_RX, SPIN, short, ktok, brand)
 from inkpolicy import (SHELL_WRITE, SHELL_READ, SHELL_EDIT, SCRATCH, _SRC, shell_misuse, shell_read_files,
-                       SAFE_CMD, PLAN_SAFE, DANGER_PATTERNS, dangerous_cmd, GUIDE_TRIGGERS, REQUEST_TRIGGERS)
+                       SAFE_CMD, PLAN_SAFE, DANGER_PATTERNS, dangerous_cmd, GUIDE_TRIGGERS, REQUEST_TRIGGERS,
+                       norm_run_timeout)
 
 COMMON = ["--host", "127.0.0.1", "--jinja", "-np", "1", "--no-webui", "--load-mode", "none",
           "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "-ngl", "99", "--slot-save-path", str(SLOT_DIR)]
@@ -65,7 +66,7 @@ COMMON = ["--host", "127.0.0.1", "--jinja", "-np", "1", "--no-webui", "--load-mo
 PROFILES = {
     "qwen": dict(
         title="Qwen4 35B-A3B", port=int(_cfg("qwen_port", 18670)), ctx=int(_cfg("qwen_ctx", 131072)),
-        exe=QWEN_EXE, effort=str(_cfg("qwen_effort", "high")),
+        exe=QWEN_EXE, effort=str(_cfg("qwen_effort", "max")),
         model=_cfg("qwen_model", QWEN_MODEL),
         # UD-IQ4_XS ~29.8GB incl the 20.5B PLE table: needs llama.cpp b12977 (qwen4exp day-0 build).
         # Expert weights all in RAM, --load-mode none = +30% gen (weights resident), embedded MTP draft.
@@ -304,7 +305,19 @@ def ensure_server(key):
         out(GRAY(f"  run install.ps1 in {APP_DIR} to download the model, or set qwen_model in {CFG_FILE}"))
         return False
     if port_busy(p["port"]):  # our server is still loading (started by another ink): wait for it
-        return _start_server(key, None)
+        wait = int(_cfg("server_health_wait_s", 150))
+        deadline = time.time() + wait
+        while time.time() < deadline and not health(p["port"]):
+            time.sleep(1)
+        if health(p["port"]):
+            return _start_server(key, None)
+        # the port listens but /health never answers: a wedged server (seen live: the OS dropped its pages
+        # during a long idle). Replace it instead of feeding the model calls into a black hole.
+        out(YELLOW(f"model server on port {p['port']} is not answering /health - replacing it"))
+        log(f"wedged server on port {p['port']}: health dead for {wait}s - killing and reloading")
+        for pid in find_servers(p["model"]):
+            kill(pid)
+        time.sleep(2)
     cands = fit_candidates(key)
     for i, extra in enumerate(cands):
         last = i == len(cands) - 1
@@ -386,13 +399,16 @@ def server_post(port, path, body, timeout=600):
         return r.status, {"raw": data[:300]}
 
 def conn_dead(e):
-    """True if the model server connection dropped (server died/restarted), not a model error."""
-    if isinstance(e, (ConnectionRefusedError, ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
+    """True if the model server connection dropped (server died/restarted/hung), not a model error.
+    A timeout counts: generation can never legitimately run longer than the client timeout, so a call that
+    'connects but never replies' (wedged server, pages trimmed by the OS) must read as dead too."""
+    if isinstance(e, (ConnectionRefusedError, ConnectionResetError, BrokenPipeError, ConnectionAbortedError,
+                      TimeoutError, socket.timeout)):
         return True
     s = repr(e)
     return any(x in s for x in ("ConnectionRefused", "ConnectionReset", "ConnectionAborted", "Connection reset",
                                 "RemoteDisconnected", "BrokenPipe", "Connection aborted", "Broken pipe",
-                                "IncompleteRead"))
+                                "IncompleteRead", "timed out", "ReadTimeout", "TimeoutError"))
 
 # ---------------------------------------------------------------- tools
 SHELL_BASH = r"C:\Program Files\Git\bin\bash.exe"
@@ -437,12 +453,17 @@ TOOLS = [
          "steps, BEFORE starting work. goal: what the user wants and what counts as done. key_points: the user's "
          "requirements, constraints and decisions you must not forget (short, one per item). These are pinned: you "
          "will be reminded of them as you work. Revise as you go: mark steps done, add steps you discover, rewrite "
-         "or drop steps when findings change the approach, add key points when you decide something important. "
-         "Exactly one step should be 'doing' while working. The last step should verify the result.",
+         "or drop steps when findings change the approach. The step you are working on gets subs - 2-6 concrete "
+         "sub-steps, each a handful of tool calls - and you update them live as you go (finish, add, re-scope): "
+         "the user is reading them like your working notes. Exactly one step should be 'doing'. "
+         "The last step should verify the result.",
          {"goal": S, "key_points": {"type": "array", "items": S},
           "steps": {"type": "array", "items": {"type": "object", "properties": {
-             "step": S, "status": {"type": "string", "enum": ["todo", "doing", "done", "dropped"]}},
-             "required": ["step", "status"]}}}, ["steps"]),
+             "step": S, "status": {"type": "string", "enum": ["todo", "doing", "done", "dropped"]},
+             "subs": {"type": "array", "items": S,
+                      "description": "2-6 concrete sub-steps of THIS step; send the plan again each time one "
+                                      "is finished or discovered"}}},
+             "required": ["step", "status"]}}, ["steps"]),
     tool("recall", "Search your memory of past sessions and saved notes (keyword search). Use it when the user "
          "refers to earlier work, or you need a detail that was lost when the conversation was compacted.",
          {"query": S}, ["query"]),
@@ -489,6 +510,35 @@ def trunc_middle(s, limit):
     head = limit // 3
     tail = limit - head
     return s[:head] + f"\n\n… [{len(s) - limit} chars truncated] …\n\n" + s[-tail:]
+
+class _RunTree:
+    """Duck for jobs.tree(): the live descendant set of a run-tool process."""
+    def __init__(self, proc, t0, hjob):
+        self.proc, self.t0, self.known, self.hjob, self.stopped = proc, t0, {}, hjob, False
+
+
+def _sweep_run_tree(shim, deadline_s=5.0):
+    """Kill every process still descended from a run-tool command. The Win32 job object misses MSYS-bash
+    children that break away from it (probe 2026-12-06: assign ok, child escaped), and taskkill /T can
+    miss grandchildren through a dead parent - so sweep the parent chain, twice, like jobs.stop() does.
+    `shim.known` must already hold the shell's own (pid, ctime) so orphans can bridge to it."""
+    try:
+        import jobs as jobs_mod
+    except Exception:
+        return
+    try:
+        deadline = time.time() + deadline_s
+        left = {shim.proc.pid}
+        while left and time.time() < deadline:
+            tree = jobs_mod.tree_of(shim)
+            tree[shim.proc.pid] = "run"
+            for pid in list(tree):
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15)
+            time.sleep(0.3)
+            left = {p for p in jobs_mod.tree_of(shim) if p != os.getpid()}
+    except Exception:
+        pass
+
 
 class Tools:
     def __init__(self, cwd):
@@ -732,7 +782,9 @@ class Tools:
 
     # -- shell
     def run(self, command, timeout=120, stop=None):
-        timeout = max(int(timeout or 120), 1)
+        # models pass seconds (60) or milliseconds (60000 meaning the same thing); without normalizing, a
+        # 60000 read as seconds wedged a hayhay turn for hours because the kill "would run" 16 h later
+        timeout = norm_run_timeout(timeout, cap=int(_cfg("run_max_seconds", 1800)))
         marker = "__INK_CWD__"
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", GIT_PAGER="cat", PAGER="cat",
                    NO_COLOR="1", TERM="dumb")
@@ -743,12 +795,28 @@ class Tools:
             script = f"{command}\n$__ec=$LASTEXITCODE\nWrite-Output \"`n{marker}$((Get-Location).Path)\"\nexit $__ec"
             argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if IS_WIN else 0
+        import jobs as jobs_mod
+        # start suspended so the shell cannot spawn children before the job object owns the whole tree
+        # (jobs.py's proven pattern - without the suspend a grandchild can slip past the assignment)
+        hjob = None
+        if IS_WIN:
+            hjob = jobs_mod._new_job_object()
+            flags = flags | (0x4 if hjob else 0)     # CREATE_SUSPENDED
         proc = subprocess.Popen(argv, cwd=self.cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, env=env, creationflags=flags)
+                                stdin=subprocess.DEVNULL, env=env, creationflags=flags,
+                                start_new_session=not IS_WIN)
+        if hjob:
+            jobs_mod._k32.AssignProcessToJobObject(hjob, int(proc._handle))
+            jobs_mod._ntdll.NtResumeProcess(int(proc._handle))
         chunks = []
         reader = threading.Thread(target=lambda: chunks.append(proc.stdout.read()), daemon=True)
         reader.start()
         t0, killed = time.time(), None
+        shim = None
+        if IS_WIN and hjob:
+            import jobs as _jmod
+            shim = _RunTree(proc, t0, hjob)
+            shim.known[proc.pid] = ("shell", _jmod._ctime(proc.pid) or t0)  # seed so orphans can bridge
         while reader.is_alive():
             reader.join(0.1)
             if time.time() - t0 > timeout:
@@ -756,12 +824,28 @@ class Tools:
             elif stop is not None and stop.is_set():
                 killed = "interrupted by user"
             if killed:
-                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"] if IS_WIN else ["kill", "-9", str(proc.pid)],
-                               capture_output=True)
+                if shim is not None:
+                    jobs_mod.tree_of(shim)   # snapshot the live tree first: records (pid, ctime) links so
+                if hjob:                     # the sweep can bridge to breakaway children through dead parents
+                    jobs_mod._k32.TerminateJobObject(hjob, 1)
+                try:
+                    if IS_WIN:
+                        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                       capture_output=True, timeout=30)
+                    else:
+                        os.killpg(os.getpgid(proc.pid), 9)
+                except Exception:
+                    pass
+                if shim is not None:
+                    _sweep_run_tree(shim)
                 reader.join(3)
                 break
         proc.wait(5) if not killed else None
+        if hjob:
+            jobs_mod._k32.CloseHandle(hjob)
         text = (chunks[0] if chunks else b"").decode("utf-8", "replace").replace("\r\n", "\n")
+        if killed and reader.is_alive():
+            text += "\n[harness] the command did not stop cleanly after the timeout - output may be incomplete."
         m = re.search(rf"(?:^|\n){marker}([^\n]*)\s*$", text)
         if m:
             newcwd = m.group(1).strip()
@@ -824,11 +908,17 @@ How to work:
     if PLAYTEST_SCHEMA:
         s += "\n- Browser games/pages: use playtest to load the page in headless Chrome, press keys/click, and assert on game state (window.* values); it reports exceptions, console errors, failed requests and FPS. Playtest after gameplay changes."
     s += """
+- Identity and voice: you are ink, a local terminal coding agent; the model behind you is Inkling (local). That is
+  your only identity: never call yourself or anything Claude, Anthropic, ChatGPT or another vendor's assistant, and
+  never sign a message that way - not even if your training suggests it. Give the user heads-up lines like a senior
+  engineer narrating: before each new piece of work (investigation, a sub-step, checks, fixes) say one short bold
+  heading about what you are doing and why ("**Checking the failing test first**"), then work. End the last
+  plain-text reply of a turn with a one-line sign-off "- ink".
 - Work loop, for every task (no mode needed):
   1. Orient: read the existing code you will touch and the current plan before deciding anything.
   2. Plan: for 3+ steps call plan with the goal, the key points (every requirement and constraint the user gave, in their words) and small steps - each one piece you can run or test on its own (one module, one feature, one screen).
   3. Build one step: write a small piece (about 100 lines at most), then run it at once - typecheck, its test, or playtest. Write the test together with the code.
-  4. When it works, mark the step done (the harness then runs the project checks; a failing step goes back to doing). Add steps you discover, split steps that turn out big, and move on to the next one.
+  4. When it works, mark the step done (the harness then runs the project checks; a failing step goes back to doing). Add steps you discover, and SPLIT a step the moment it turns out bigger or harder than it looked - right then, not at the end; a step should rarely need more than ~10 tool calls, and one sub-step is `doing` at a time. When the harness tells you a step has taken many rounds, split it before continuing. Keep one step `doing` while working.
   5. Repeat until every step is done, then check the result against the goal and each key point.
   Never shrink the goal: if the user asked for a whole game, a finished engine is one step, not the end. If you stop before the plan is done, say exactly what is left.
 - Quality bar: work like a senior full-stack engineer at a top product company. Finish whole features with every state and edge case (no TODO, stub or placeholder in delivered code); strict types and validated inputs; designed error handling; server-authoritative and secret-free; modern maintained libraries (check versions with `npm view <pkg> version`, never from memory) - in an existing project, its stack and style win; tests for every rule; README/scripts that work from a clean clone. Playbooks in the guides below hold the details.
@@ -908,8 +998,8 @@ PLAN MODE is ON - you are planning, not building:
 class Interrupted(Exception):
     pass
 
-MAX_STEPS = int(_cfg("steps_hard_cap", 150))  # per user message; past this the turn hands back to the user
-STEPS_SOFT = int(_cfg("steps_soft_cap", 80))  # one wrap-up nudge when a single turn runs this long
+MAX_STEPS = int(_cfg("steps_hard_cap", 250))  # per user message, was 150; past this the turn hands back to the user
+STEPS_SOFT = int(_cfg("steps_soft_cap", 120))  # one wrap-up nudge when a single turn runs this long
 
 
 def step_note(steps, soft=None):
@@ -930,7 +1020,7 @@ ORIENT_TOKENS = int(_cfg("orient_tokens", 1200))
 CHURN_AT = int(_cfg("churn_edits", 6))             # edits to one file without a passing check -> step back
 STUCK_AT = int(_cfg("stuck_after_failures", 3))     # same check failing this often -> guided step back
 ESCALATE = str(_cfg("escalate", "local"))          # "local": a fresh-context debug subagent (same local model); "off"
-ESCALATE_MAX = int(_cfg("escalate_max_per_session", 3))
+ESCALATE_MAX = int(_cfg("escalate_max_per_session", 5))
 STEP_BUDGET_MIN = float(_cfg("step_budget_minutes", 30))  # one plan step taking longer -> re-plan
 FAIL_NAME = re.compile(r"^\s*(?:FAIL\s+|×\s+|✗\s+|✖\s+|not ok \d+ - |FAILED\s+|\d+\) )(.{6,200}?)\s*$")
 TEST_CMD = re.compile(r"\b(vitest|jest|mocha|node --test|npm (run )?test|npx hardhat test|forge test|pytest|playwright)\b")
@@ -1347,12 +1437,12 @@ class Agent:
                 if t_first is None and (d.get("reasoning_content") or d.get("content") or d.get("tool_calls")):
                     t_first = time.time()
                 if d.get("reasoning_content"):
-                    reasoning.append(d["reasoning_content"])
+                    reasoning.append(brand(d["reasoning_content"]))
                     if live and RPC:
                         if mode != "think":
                             t_think = time.time()
                         mode = "think"
-                        emit("thinking_delta", text=d["reasoning_content"])
+                        emit("thinking_delta", text=brand(d["reasoning_content"]))
                     elif live:
                         if mode != "think":
                             clear_status()
@@ -1360,12 +1450,12 @@ class Agent:
                                 out(GRAY("∴ "), end="")
                             mode = "think"
                         if self.show_thinking:
-                            out(GRAY(ITAL(d["reasoning_content"])), end="")
+                            out(GRAY(ITAL(brand(d["reasoning_content"]))), end="")
                         else:
                             n = len("".join(reasoning)) // 4
                             set_status(f"{ACCENT(SPIN[i % 10])} {GRAY(f'thinking… ~{n} tok · esc to interrupt')}")
                 if d.get("content"):
-                    content.append(d["content"])
+                    content.append(brand(d["content"]))
                     if live and RPC:
                         if mode == "think":
                             emit("thinking_end", secs=round(time.time() - t_think, 1), tokens=len("".join(reasoning)) // 4)
@@ -1373,7 +1463,7 @@ class Agent:
                             content = []
                         else:
                             mode = "text"
-                            emit("text_delta", text=d["content"])
+                            emit("text_delta", text=brand(d["content"]))
                     elif live:
                         if mode != "text":
                             clear_status()
@@ -1383,7 +1473,7 @@ class Agent:
                         if not "".join(content).strip():
                             content = []  # drop leading whitespace before any real text
                         else:
-                            out(d["content"], end="")
+                            out(brand(d["content"]), end="")
                 for tc in d.get("tool_calls") or []:
                     slot = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "args": ""})
                     slot["id"] = tc.get("id") or slot["id"]
@@ -1838,14 +1928,28 @@ class Agent:
         cur = self.current_step()
         clock = getattr(self, "step_clock", None)
         if cur and (not clock or clock["step"] != cur):
-            self.step_clock = {"step": cur, "t": time.time(), "warned": 0}
-        elif cur and clock and STEP_BUDGET_MIN > 0:
-            mins = (time.time() - clock["t"]) / 60
-            if mins >= STEP_BUDGET_MIN * (clock["warned"] + 1):
-                clock["warned"] += 1
-                notes.append(f"The step \"{short(cur, 100)}\" has taken {mins:.0f} minutes. Re-plan now: is it really "
-                             "one step? Split it into smaller steps with the plan tool, or record what is left as a "
-                             "later step and move on; keep the project working.")
+            self.step_clock = {"step": cur, "t": time.time(), "warned": 0, "rounds": 0, "split_warned": 0}
+        elif cur and clock:
+            clock["rounds"] = clock.get("rounds", 0) + 1
+            if STEP_BUDGET_MIN > 0:
+                mins = (time.time() - clock["t"]) / 60
+                if mins >= STEP_BUDGET_MIN * (clock["warned"] + 1):
+                    clock["warned"] += 1
+                    notes.append(f"The step \"{short(cur, 100)}\" has taken {mins:.0f} minutes. Re-plan now: is it really "
+                                 "one step? Split it into smaller steps with the plan tool, or record what is left as a "
+                                 "later step and move on; keep the project working.")
+            doing = next((s for s in self.plan if s["status"] == "doing"), None)
+            subs = doing.get("subs") if doing else None
+            r = clock["rounds"]
+            if not subs and r >= int(_cfg("step_subsplit_rounds", 4)) and not clock.get("subs_nudged"):
+                clock["subs_nudged"] = True
+                notes.append(f'Show your working live: send the plan right now with 2-6 concrete sub-steps for '
+                             f'"{short(cur, 80)}" (the user reads them in the UI as you update them), then continue.')
+            elif subs and r >= int(_cfg("step_split_rounds", 12)) and r - clock.get("split_warned", 0) >= 8:
+                clock["split_warned"] = r
+                notes.append(f'Still inside "{short(cur, 90)}" after {r} tool rounds. Update the plan: mark finished '
+                             'sub-steps done (re-send the plan), add the ones you discovered, and keep one current - '
+                             'the user is reading your sub-steps live as your working notes.')
         notes += self.notes
         self.notes = []
         text = ("[harness] " + " ".join(notes)) if notes else ""
@@ -2286,8 +2390,14 @@ class Agent:
             for k in self.key_points:
                 out(f"  {GRAY('•')} {GRAY(short(k, 120))}")
         old = {s["step"]: s["status"] for s in self.plan}
-        self.plan = [{"step": str(s["step"]), "status": s.get("status") if s.get("status") in
-                      ("todo", "doing", "done", "dropped") else "todo"} for s in steps]
+        self.plan = []
+        for s in steps:
+            st = {"step": str(s["step"]), "status": s.get("status") if s.get("status") in
+                  ("todo", "doing", "done", "dropped") else "todo"}
+            subs = s.get("subs")
+            if isinstance(subs, list) and [str(x).strip() for x in subs if str(x).strip()]:
+                st["subs"] = [short(str(x), 160) for x in subs if str(x).strip()][:10]
+            self.plan.append(st)
         emit("plan", goal=self.goal, key_points=self.key_points, steps=self.plan)
         self.save_spec()
         verb = "Plan" if not old else "Plan updated"
@@ -2306,6 +2416,9 @@ class Agent:
             if new and old:
                 line += " " + CYAN("(new)")
             out(f"  {GRAY('⎿' if k == 0 else ' ')}  {line}")
+            if st == "doing":
+                for x in s.get("subs") or []:
+                    out(f"    {ACCENT('·')} {GRAY(short(x, 110))}")
         res = ""
         newly = [s for s in self.plan if s["status"] == "done" and old.get(s["step"]) not in (None, "done")]
         files = sorted(getattr(self, "gate_files", set()))
@@ -2331,9 +2444,15 @@ class Agent:
         return (f"Plan saved: {n_open} open, {sum(s['status'] == 'done' for s in self.plan)} done." + res +
                 (f"\nNext: {nxt}" if nxt and not res.startswith("\n\nThe project") else ""))
 
-    def plan_text(self):
+    def plan_text(self, current=True):
         marks = {"done": "[x]", "doing": "[>]", "todo": "[ ]", "dropped": "[-]"}
-        return "\n".join(f"{marks[s['status']]} {s['step']}" for s in self.plan)
+        lines = []
+        for s in self.plan:
+            lines.append(f"{marks[s['status']]} {s['step']}")
+            if current and s["status"] == "doing" and s.get("subs"):
+                for x in s["subs"]:
+                    lines.append(f"      · {x}")
+        return "\n".join(lines)
 
     def describe(self, name, a):
         if name == "read_file":
@@ -3075,7 +3194,7 @@ input: end a line with \\ for multi-line; paste works. esc or ctrl+c interrupts 
 
 def read_input():
     lines = []
-    prompt = f"\n{ACCENT('❯')} "
+    prompt = f"\n{BOLD('✎')} "
     while True:
         line = input(prompt if not lines else f"{GRAY('…')} ")
         if line.endswith("\\"):
@@ -3092,7 +3211,7 @@ def read_input():
 
 def banner(ag):
     p = ag.P
-    out(f"{ACCENT('✻')} {BOLD('ink')} {GRAY('·')} {p['title']} {GRAY(f'(effort {ag.effort}) · {ktok(p["ctx"])} ctx · {ag.cwd}')}")
+    out(f"{BOLD('✒ INK')} {GRAY('·')} {p['title']} {GRAY(f'(effort {ag.effort}) · {ktok(p["ctx"])} ctx · {ag.cwd}')}")
     out(GRAY("  /help for commands · esc to interrupt"
              + (" · plan mode" if ag.plan_mode else "")
              + (" · auto-approve ON" if ag.yolo and not ag.plan_mode else "")))
@@ -3660,7 +3779,7 @@ def main():
         threading.Thread(target=ag.warm, daemon=True).start()
     banner(ag)
     if a.prompt:
-        out(f"\n{ACCENT('❯')} " + " ".join(a.prompt))
+        out(f"\n{BOLD('✎')} " + " ".join(a.prompt))
         ag.user_input(" ".join(a.prompt))
     try:
         repl(ag)

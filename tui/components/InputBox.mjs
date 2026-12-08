@@ -19,7 +19,7 @@ export function InputBox({ input, t, width, busy }) {
   const placeholder = busy ? 'Type to queue a message, ctrl+enter to steer' : 'Try "fix the failing test"';
   const body = withCursor(input.text, input.cur, placeholder, t);
   const lines = body.split('\n');
-  const promptCh = kind === 'bash' ? '!' : '>';
+  const promptCh = kind === 'bash' ? '!' : '✎';
   const shown = lines.map((l, i) => (i === 0 ? chalk.hex(kind ? color : t.text)(promptCh) + ' ' : '  ') + l).join('\n');
   return h(Box, { borderStyle: 'round', borderColor: color, paddingX: 1, width, flexDirection: 'column' },
     h(Text, null, shown));
@@ -34,9 +34,9 @@ export function StatusLine({ snap, t, width }) {
   else if (kind === 'memory') left = chalk.hex(t.code)('# memory');
   else if (kind === 'background') left = chalk.hex(t.auto)('& background task');
   else if (snap.flash) left = chalk.hex(t.dim)(snap.flash);
-  else if (mode === 'plan') left = chalk.hex(t.plan)('⏸ plan mode') + chalk.hex(t.dim)(' (shift+tab to cycle)');
+  else if (mode === 'plan') left = chalk.hex(t.plan)('▤ plan mode') + chalk.hex(t.dim)(' (shift+tab to cycle)');
   else if (mode === 'safe') left = chalk.hex(t.warn)('safe mode') + chalk.hex(t.dim)(' (shift+tab to cycle)');
-  else left = chalk.hex(t.auto)('⏵⏵ auto mode') + chalk.hex(t.dim)(' (shift+tab to cycle)');
+  else left = chalk.hex(t.auto)('▪▪ auto mode') + chalk.hex(t.dim)(' (shift+tab to cycle)');
 
   const parts = [];
   const model = stats.model || hello?.model;
@@ -53,7 +53,7 @@ export function StatusLine({ snap, t, width }) {
     parts.push(`ctx ${chalk.hex(barCol)('▓'.repeat(fill) + '░'.repeat(cells - fill))} ${pct}% of ${fmtK(ctx)}`);
   }
   if (stats.tps) parts.push(`${Number(stats.tps).toFixed(Number(stats.tps) < 10 ? 1 : 0)} tok/s`);
-  if (stats.branch) parts.push(`⎇ ${stats.branch}`);
+  if (stats.branch) parts.push(`⑂ ${stats.branch}`);
   if (Number(stats.jobs) > 0) parts.push(chalk.hex(t.accent)(`${stats.jobs} job${stats.jobs === 1 ? '' : 's'}`));
 
   const sep = chalk.hex(t.faint)(' · ');
@@ -71,7 +71,7 @@ export function StatusLine({ snap, t, width }) {
   const room = width - 2 - stringWidth(left) - 2;
   while (parts.length > 1 && stringWidth(right) > room) {
     // drop the least important bits first: branch, tps, effort
-    const order = [parts.findIndex((p) => p.includes('⎇')), parts.findIndex((p) => p.includes('tok/s')), 1];
+    const order = [parts.findIndex((p) => p.includes('⑂')), parts.findIndex((p) => p.includes('tok/s')), 1];
     const idx = order.find((i) => i > 0);
     parts.splice(idx ?? parts.length - 1, 1);
     right = parts.join(sep);

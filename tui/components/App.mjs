@@ -22,7 +22,10 @@ export function App({ ctrl, theme: t, stdout }) {
   // Budget for the streaming answer so the live area never exceeds the screen (Ink would clear it).
   let reserved = 6 + (snap.input.text.split('\n').length);
   if (snap.thinking) reserved += 9;
-  if (snap.plan) reserved += Math.min(12, (snap.plan.steps?.length || 0) + 2);
+  if (snap.plan) {
+    const subs = (snap.plan.steps || []).reduce((n, s) => n + (s.status === 'doing' && Array.isArray(s.subs) ? s.subs.length : 0), 0);
+    reserved += Math.min(16, (snap.plan.steps?.length || 0) + subs + 2);
+  }
   reserved += snap.pending.length * 3 + snap.queue.length + (snap.queue.length ? 1 : 0);
   if (snap.palette.length) reserved += snap.palette.length;
   if (snap.ask) reserved += 30;

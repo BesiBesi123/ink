@@ -1,15 +1,28 @@
 # ink
 
-A local coding agent for your terminal that runs entirely on your own PC - built for a normal gaming GPU
-(developed on an **RTX 4060 8 GB + 32 GB RAM**). No cloud, no API keys, no Claude/OpenAI: one open model on a
-patched llama.cpp, wrapped in a harness that does the hard parts a small model can't do alone.
+A local coding agent for your terminal that runs entirely on your own PC. **ink is built specifically for 8 GB
+graphics cards**: it was developed and tuned on an **RTX 4060 8 GB + 32 GB RAM**, and every part of it - the model
+choice, the memory layout, its own inference engine - is shaped around fitting a 35B model into 8 GB of VRAM.
+No cloud, no API keys, no Claude/OpenAI: one open model, wrapped in a harness that does the hard parts a small model
+can't do alone.
 
-| Model (on an RTX 4060 8 GB, Ryzen 7 5700X3D, 32 GB DDR4) | Role | Reads | Writes | Context |
-|---|---|---|---|---|
-| **Qwen4 35B-A3B** UD-IQ4_XS | the one model | ~530 tok/s | ~25-33 tok/s | 131k |
+| Qwen4 35B-A3B UD-IQ4_XS (RTX 4060 8 GB, Ryzen 7 5700X3D, 32 GB DDR4) | Reads | Writes | Context |
+|---|---|---|---|
+| **inkcpp** - ink's own engine (`engine/`) | ~1,370 tok/s | ~50 tok/s | 131k |
+| patched llama.cpp (the installer's default) | ~530 tok/s | ~25-33 tok/s | 131k |
 
-One model, one mode (Inkling and Ornith were retired 2026-12-05): `/fast`, `/smart`, `/qwen` and `/model` all
-land on it (kept for old muscle memory). Ink has vision (mmproj), thinking, tool use.
+Reads = prompt processing (measured on a 30k-token prompt), writes = generation (ink's real prompts, ink's sampling).
+One model, one mode: `/fast`, `/smart`, `/qwen` and `/model` all land on it (kept for old muscle memory). Ink has
+vision (mmproj), thinking, tool use.
+
+What's in this repo:
+
+| Folder | What |
+|---|---|
+| `.` | ink itself: the agent harness (Python) and the terminal UI (`tui/`, Node) |
+| `engine/` | **inkcpp**, a Rust + CUDA inference engine for Qwen4 35B-A3B on 8 GB cards (see below) |
+| `ink-rs/` | a Rust port of the ink harness (work in progress) |
+| `llama/` | the patched llama.cpp build the installer downloads |
 
 ## Install (Windows + NVIDIA)
 
@@ -63,6 +76,40 @@ them** - structure, checking, memory, and getting unstuck.
 
 Live trace of every session in `~/.ink/trace/` (`python ink_watch.py` prints a digest).
 
+## inkcpp: the engine for 8 GB cards (`engine/`)
+
+A from-scratch Rust + CUDA engine that runs only Qwen4 35B-A3B, built because a general engine leaves speed on the
+table when the model is 4x bigger than the card. It serves a llama-server compatible HTTP API, so ink drives it as
+its model server. What it does for an 8 GB card:
+
+- **Experts in RAM, the hot ones in VRAM** - the routed experts live in system RAM; a VRAM cache keeps the
+  most-used ones per layer and follows the text as it is written. CPU and GPU run each token's experts side by side.
+- **GPU prompt processing** - long prompts stream every layer's experts through VRAM in big batches (~1,370 tok/s
+  on a 30k-token prompt), with the CPU taking the experts that don't fit.
+- **Speculative decoding with Qwen's MTP layer** - the model's own multi-token-prediction head drafts 1-3 tokens
+  ahead (chained, depth chosen per step by measured speed); one batched pass checks them, and the output
+  distribution stays exactly the model's.
+- **Small, fast kernels** - int8 KV cache, Qwen sparse attention (only the top 2048 past tokens per step), CUDA
+  graphs per layer segment, register-tiled matvecs for 1-4 tokens.
+
+Requirements: an NVIDIA RTX 40-series card with 8 GB+ (the kernels are compiled for `sm_89`; change `-arch` in
+`engine/build.rs` for other cards), 32 GB RAM, Rust (stable), the CUDA toolkit (`CUDA_PATH`) and Visual Studio 2022
+Build Tools.
+
+```powershell
+cd engine
+cargo build --release
+powershell -File tools/install-ink.ps1      # ink now starts inkcpp as its model server (-Revert goes back)
+```
+
+Switches (environment variables): `INKCPP_NOSPEC=1` turns speculative decoding off, `INKCPP_DRAFT=n` caps the draft
+depth (default 3). Design notes: `engine/DESIGN.md`.
+
+## ink-rs (`ink-rs/`)
+
+A Rust port of the harness (agent loop, tools, checks, LSP-lite, code mode, Telegram, playtest). Work in progress:
+the Python version above is the one ink runs. `cargo build --release` in `ink-rs/`.
+
 ## llama.cpp
 
 Release builds come from `.github/workflows/build-llama.yml`: upstream llama.cpp at `llama/LLAMA_COMMIT` plus the
@@ -82,4 +129,4 @@ Model and llama paths: `fast_model`, `smart_model`, `fast_exe`, `smart_exe`, `mo
 
 ## License
 
-MIT (see LICENSE). Models and llama.cpp keep their own licenses.
+MIT (see LICENSE), including `engine/` and `ink-rs/`. Models and llama.cpp keep their own licenses.

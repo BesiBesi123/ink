@@ -86,7 +86,7 @@ GREP_MATCHES = int(_cfg("grep_matches", 40))
 GREP_PER_FILE = int(_cfg("grep_per_file", 20))
 GLOB_SHOW = int(_cfg("glob_show", 80))
 RUN_CHARS = int(_cfg("run_chars", 5000))
-MAX_TOKENS = int(_cfg("max_tokens", 16384))
+MAX_TOKENS = int(_cfg("max_tokens", 32768))         # per-reply generation budget (was 16384: full-power replies)
 COMPACT_TOKENS = int(_cfg("compact_tokens", 1200))
 # pinned brief: goal + key points + the user's requests + plan, re-shown so they survive long work and compaction
 PIN_EVERY = int(_cfg("pin_every_steps", 8))         # re-show the brief after this many tool rounds...
@@ -101,7 +101,7 @@ COMPRESS_PY = APP_DIR / ".venv-compress" / "Scripts" / "python.exe"
 # run-based verification: syntax-check every edited file at once; before finishing a turn with edits, run the
 # project's real checks (tests / hardhat compile+test / lint) for the dirs that changed and make the model fix failures
 AUTO_CHECKS = bool(_cfg("auto_checks", True))
-CHECK_ROUNDS = int(_cfg("check_rounds", 3))         # max check->fix rounds per turn
+CHECK_ROUNDS = int(_cfg("check_rounds", 5))         # max check->fix rounds per turn (was 3)
 CHECK_TIMEOUT = int(_cfg("check_timeout", 300))
 GUIDES_DIR = APP_DIR / "guides"
 AUTO_REVIEW = str(_cfg("auto_review", "on"))        # on | off: fresh-context review of each turn's diff
@@ -132,3 +132,25 @@ def short(s, n):
 
 def ktok(n):
     return f"{n/1000:.1f}k" if n >= 1000 else str(n)
+
+
+# ---------------------------------------------------------------- ink's identity (brand scrubbing)
+# The assistant is ink, running on the user's local model. Open models (Qwen) drift into borrowed identities
+# in mid-sentence ("I'm Claude...", "— Claude", "as an AI assistant developed by Anthropic") - scrub it out of
+# thinking, deltas and the stored message, so the user only ever sees ink and the model reads itself back as ink.
+_BRAND = [
+    (re.compile(r"\bClaude(?: Code)?\b", re.I), "ink"),
+    (re.compile(r"\bAnthropic\b", re.I), "ink"),
+    (re.compile(r"\bChatGPT\b|\bOpenAI\b|\bGPT-[34o]?\b", re.I), "ink"),
+    (re.compile(r"\bI(?:'m| am) (?:an AI\b[^.\n]*|a (?:large )?language model\b[^.\n]*)", re.I),
+     "I am ink, a local coding agent"),
+    (re.compile(r"\bAI assistant\b", re.I), "coding agent"),
+]
+
+
+def brand(s):
+    """Replace borrowed brand names in model output with ink's own."""
+    s = str(s)
+    for rx, rep in _BRAND:
+        s = rx.sub(rep, s)
+    return s

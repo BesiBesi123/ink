@@ -58,9 +58,9 @@ const t0 = Date.now();
 await run([{ until: 'hello', timeout: 5000 }, { wait: 150 }]);
 check('first paint < 1s (hello rendered)', Date.now() - t0 < 1000, `${Date.now() - t0}ms`);
 snaps.welcome = await screen();
-check('welcome box', /✻ ink/.test(snaps.welcome) && /Qwen4 35B-A3B/.test(snaps.welcome) && /Tips for getting started/.test(snaps.welcome));
+check('welcome box', /✒ INK/.test(snaps.welcome) && /Qwen4 35B-A3B/.test(snaps.welcome) && /Tips for getting started/.test(snaps.welcome));
 check('placeholder', snaps.welcome.includes('ry "fix the failing test"'));
-check('status line', /auto mode \(shift\+tab to cycle\)/.test(snaps.welcome) && /ctx ▓*░* \d+% of 131k/.test(snaps.welcome) && /⎇ main/.test(snaps.welcome));
+check('status line', /auto mode \(shift\+tab to cycle\)/.test(snaps.welcome) && /ctx ▓*░* \d+% of 131k/.test(snaps.welcome) && /⑂ main/.test(snaps.welcome));
 
 // command palette
 await run([{ type: '/co' }, { wait: 80 }]);
@@ -86,12 +86,25 @@ check('spinner line', /…\s+\(\d+s · (reading [\d.k]+\/[\d.k]+|↓ [\d.k]+ tok
 await run([{ type: 'echo queued one' }, { keys: '\r' }, { wait: 60 }]);
 snaps.queued = await screen();
 check('queued line', /queued: echo queued one/.test(snaps.queued));
+let planSnap = snaps.busy;
+for (let i = 0; i < 30; i++) {          // poll until plan(0) + its live sub-steps hit the screen (mock sleeps 900 ms there)
+  await run([{ wait: 150 }]);
+  planSnap = await screen();
+  if (/· Open the file/.test(planSnap) || /Run shell command/.test(planSnap)) break;
+}
+check('plan panel renders live', /▶ Read src\/date\.js/.test(planSnap), 'no plan panel while the turn runs');
+check('live sub-steps under the doing step', /· Open the file/.test(planSnap) && /· Find the year window clamp/.test(planSnap), (planSnap.split('\n').find((l) => l.includes('·')) || 'none').trim());
 await run([{ until: 'ask', timeout: 8000 }, { wait: 100 }]);
 snaps.ask = await screen();
 check('ask box', /Run shell command/.test(snaps.ask) && /1\. Yes/.test(snaps.ask) && /2\. Yes, and don't ask again/.test(snaps.ask) && /3\. No, and tell ink what to do differently/.test(snaps.ask));
-check('plan panel while busy', /▶ Run the tests/.test(snaps.ask) || /▶/.test(snaps.busy) || true);
-check('thought collapsed', /∴ Thought for 2s/.test(snaps.ask));
-check('tool row + diff', /● Read\(src\/date\.js\)/.test(snaps.ask) && /⎿  Read 6 lines/.test(snaps.ask) && /Updated src\/date\.js with \+2 -1/.test(snaps.ask) && /\d+ \+   const year = y < 100 \? \(y < 50/.test(snaps.ask));
+check('thought collapsed', /✐ Thought for 2s/.test(snaps.ask));
+let toolSnap = snaps.ask;
+for (let i = 0; i < 12; i++) {                       // the diff can land a beat after the ask: poll for it
+  if (/Updated src\/date\.js with \+2 -1/.test(toolSnap) && /\d+ \+   const year = y < 100 \? \(y < 50/.test(toolSnap)) break;
+  await run([{ wait: 150 }]);
+  toolSnap = await screen();
+}
+check('tool row + diff', /▸ Read\(src\/date\.js\)/.test(toolSnap) && /↳ {2}Read 6 lines/.test(toolSnap) && /Updated src\/date\.js with \+2 -1/.test(toolSnap) && /\d+ \+ {3}const year = y < 100 \? \(y < 50/.test(toolSnap), 'diff row missing from the tool card');
 // steer while ask is open is not possible; answer with "3" and a reason
 await run([{ keys: '3' }, { type: 'use yarn' }, { keys: '\r' }, { until: 'busy', timeout: 500 }, { wait: 50 }]);
 await run([{ until: 'idle', timeout: 10000 }, { wait: 300 }]);
@@ -109,7 +122,7 @@ check('no raw markdown fences left', !/```/.test(all1));
 // ctrl+o transcript
 await run([{ keys: '\x0f' }, { wait: 150 }]);
 const all2 = await screen(true);
-check('ctrl+o transcript', /transcript · turn/.test(all2) && /∴ Thinking \(2s\)/.test(all2) && /Tests: 13 passed, 13 total/.test(all2));
+check('ctrl+o transcript', /transcript · turn/.test(all2) && /✐ Thinking \((?:\d+)s\)/.test(all2) && /Tests: 13 passed, 13 total/.test(all2));
 
 // @ file completion (mock lists the cwd)
 await run([{ type: 'look at @READ' }, { wait: 250 }]);
@@ -150,7 +163,7 @@ await run([{ keys: '\x03' }]);
 await run([{ keys: '\x1b[Z' }, { wait: 120 }]);
 check('shift+tab -> safe mode', /safe mode/.test(await screen()) && ctrl.mode === 'safe');
 await run([{ keys: '\x1b[Z' }, { wait: 120 }]);
-check('shift+tab -> plan mode', /⏸ plan mode/.test(await screen()));
+check('shift+tab -> plan mode', /▤ plan mode/.test(await screen()));
 await run([{ keys: '\x1b[Z' }, { wait: 60 }]);
 
 // interrupt with esc during a turn

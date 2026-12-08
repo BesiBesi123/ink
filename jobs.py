@@ -525,38 +525,7 @@ class Jobs:
             return sum(1 for j in self.jobs.values() if self.alive(j))
 
     def tree(self, job, procs=None):
-        """{pid: exe} of the job's live processes: job-object members + root + anything whose parent chain leads
-        to a process seen in the job (catches children that broke away or detached)."""
-        procs = _procs() if procs is None else procs
-        live = {}
-        cands = set()
-        if IS_WIN and job.hjob:
-            cands.update(_job_object_pids(job.hjob))
-        if job.proc is not None and job.proc.poll() is None:
-            cands.add(job.proc.pid)
-        for pid in cands:
-            if pid in procs:
-                live[pid] = procs[pid][1]
-                if pid not in job.known:
-                    job.known[pid] = (procs[pid][1], _ctime(pid) or job.t0)
-        changed = True
-        while changed:
-            changed = False
-            for pid, (ppid, exe) in procs.items():
-                if pid in live or ppid not in job.known or ppid == 0 or pid == os.getpid():
-                    continue
-                pexe, pct = job.known[ppid]
-                if ppid in procs and ppid not in live:   # parent pid alive but not ours any more -> reused pid
-                    pct2 = _ctime(ppid)
-                    if pct2 is None or abs(pct2 - pct) > 1:
-                        continue
-                ct = _ctime(pid)
-                if ct is None or ct < pct - 1 or ct < job.t0 - 2:
-                    continue
-                live[pid] = exe
-                job.known[pid] = (exe, ct)
-                changed = True
-        return live
+        return tree_of(job, procs)
 
     def _job_ports(self, job, listen=None, tree=None):
         listen = _listening() if listen is None else listen
@@ -975,6 +944,42 @@ class Jobs:
 
 
 # ---------------------------------------------------------------- the model's tool
+def tree_of(job, procs=None):
+    """{pid: exe} of the job's live processes: job-object members + root + anything whose parent chain leads
+    to a process seen in the job (catches children that broke away or detached). Module-level so tree-kills
+    outside the Jobs instance (run-tool sweeps) reuse the same logic."""
+    procs = _procs() if procs is None else procs
+    live = {}
+    cands = set()
+    if IS_WIN and job.hjob:
+        cands.update(_job_object_pids(job.hjob))
+    if job.proc is not None and job.proc.poll() is None:
+        cands.add(job.proc.pid)
+    for pid in cands:
+        if pid in procs:
+            live[pid] = procs[pid][1]
+            if pid not in job.known:
+                job.known[pid] = (procs[pid][1], _ctime(pid) or job.t0)
+    changed = True
+    while changed:
+        changed = False
+        for pid, (ppid, exe) in procs.items():
+            if pid in live or ppid not in job.known or ppid == 0 or pid == os.getpid():
+                continue
+            pexe, pct = job.known[ppid]
+            if ppid in procs and ppid not in live:   # parent pid alive but not ours any more -> reused pid
+                pct2 = _ctime(ppid)
+                if pct2 is None or abs(pct2 - pct) > 1:
+                    continue
+            ct = _ctime(pid)
+            if ct is None or ct < pct - 1 or ct < job.t0 - 2:
+                continue
+            live[pid] = exe
+            job.known[pid] = (exe, ct)
+            changed = True
+    return live
+
+
 JOBS_SCHEMA = {
     "type": "function",
     "function": {
